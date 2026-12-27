@@ -1,0 +1,254 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public profile and ECDH P-256 public key for end-to-end encrypted 1:1 messaging.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-zA-Z0-9_]+$" },
+        "usernameLower": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_]+$" },
+        "mode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 40 },
+        "avatarGlyph": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "themeColor": { "type": "string", "enum": ["indigo", "violet", "teal", "rose", "ocean"] },
+        "publicKeyJwk": { "type": "string", "maxLength": 600 },
+        "online": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "username", "usernameLower", "status", "avatarGlyph", "themeColor", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Strictly private user PII and app preferences isolated from public profiles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "theme": { "type": "string", "enum": ["system", "light", "dark"] },
+        "showLastSeen": { "type": "boolean" },
+        "readReceipts": { "type": "boolean" },
+        "showPreviews": { "type": "boolean" },
+        "pushEnabled": { "type": "boolean" },
+        "soundsAndMotion": { "type": "boolean" },
+        "ambientLighting": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "theme", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Maps lowercase unique @username to owner uid.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-zA-Z0-9_]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "UserContact": {
+      "title": "UserContact",
+      "description": "Owner-scoped saved friend entry.",
+      "type": "object",
+      "properties": {
+        "contactUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "initial": { "type": "string", "minLength": 1, "maxLength": 2 },
+        "status": { "type": "string", "maxLength": 40 },
+        "blocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactUid", "name", "username", "initial", "status", "blocked", "createdAt"]
+    },
+    "UserAlert": {
+      "title": "UserAlert",
+      "description": "Per-user notification document.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "fromInitial": { "type": "string", "minLength": 1, "maxLength": 2 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "read": { "type": "boolean" },
+        "targetScreen": { "type": "string", "enum": ["chat", "chats", "contacts", "games", "rooms", "watch", "live", "events"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "fromInitial", "text", "read", "targetScreen", "createdAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "Direct or group conversation metadata with bounded memberIds for secure list queries.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initial": { "type": "string", "minLength": 1, "maxLength": 2 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array", "description": "Bounded <= 25 participant UIDs for list queries." },
+        "lastMessageText": { "type": "string", "maxLength": 160 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "announcementTitle": { "type": "string", "maxLength": 80 },
+        "announcementSummary": { "type": "string", "maxLength": 200 },
+        "announcementDetails": { "type": "string", "maxLength": 600 },
+        "e2eeEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "name", "initial", "ownerId", "memberIds", "lastMessageText", "e2eeEnabled", "createdAt", "updatedAt"]
+    },
+    "ChatMember": {
+      "title": "ChatMember",
+      "description": "Master Source of Truth for group member roles and moderation permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "initial": { "type": "string", "minLength": 1, "maxLength": 2 },
+        "role": { "type": "string", "enum": ["owner", "admin", "moderator", "member"] },
+        "muted": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "initial", "role", "muted", "joinedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message record supporting plain text, Web Crypto E2EE ciphertext, voice notes, attachments, game invites, and read receipts.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "senderInitial": { "type": "string", "minLength": 1, "maxLength": 2 },
+        "kind": { "type": "string", "enum": ["text", "e2ee", "voice", "image", "file", "game", "system"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "ciphertext": { "type": "string", "maxLength": 6000 },
+        "iv": { "type": "string", "maxLength": 64 },
+        "attachmentId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 140 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "sizeBytes": { "type": "number" },
+        "durationSec": { "type": "number" },
+        "voiceEffect": { "type": "string", "enum": ["natural", "studio", "warm", "bright", "robot"] },
+        "inviteGameId": { "type": "string", "maxLength": 128 },
+        "inviteGameType": { "type": "string", "enum": ["tictactoe", "chess", "checkers", "connect4", "trivia", "wordrush"] },
+        "deleted": { "type": "boolean" },
+        "pinned": { "type": "boolean" },
+        "readBy": { "type": "array", "description": "Bounded <= 25 UIDs who have read this message." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "senderInitial", "kind", "text", "deleted", "pinned", "readBy", "createdAt"]
+    },
+    "ChatAttachment": {
+      "title": "ChatAttachment",
+      "description": "Small inline compressed image, voice note, or PDF attachment stored separately from message feed reads.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 450000 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "dataUrl", "mimeType", "fileName", "sizeBytes", "createdAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Virtual room for study lounges, synced watch parties, and live campus streams.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["lounge", "watch", "live"] },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "peopleCount": { "type": "number" },
+        "isPlaying": { "type": "boolean" },
+        "positionSec": { "type": "number" },
+        "videoUrl": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subtitle", "kind", "hostId", "hostName", "peopleCount", "isPlaying", "positionSec", "createdAt", "updatedAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Real-time chat message inside a virtual room, watch party, or live stream.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "text", "createdAt"]
+    },
+    "CampusEvent": {
+      "title": "CampusEvent",
+      "description": "Interactive campus event with live attendee count.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "schedule": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attendeeCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "schedule", "location", "creatorId", "attendeeCount", "createdAt"]
+    },
+    "EventRsvp": {
+      "title": "EventRsvp",
+      "description": "User RSVP document under an event.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["going"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "status", "createdAt"]
+    },
+    "GameSession": {
+      "title": "GameSession",
+      "description": "Real-time multiplayer game state for Tic-tac-toe and Connect Four linked optionally to a chat.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["tictactoe", "connect4", "chess"] },
+        "chatId": { "type": "string", "maxLength": 128 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "opponentId": { "type": "string", "maxLength": 128 },
+        "opponentName": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["waiting", "active", "finished"] },
+        "turnUid": { "type": "string", "maxLength": 128 },
+        "boardState": { "type": "string", "maxLength": 120 },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "creatorId", "creatorName", "status", "boardState", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserPublic", "description": "Public campus profiles and ECDH public keys." },
+    "/users/{userId}/private/{docId}": { "schema": "UserPrivate", "description": "Owner-only PII email and app preferences." },
+    "/users/{userId}/contacts/{contactUid}": { "schema": "UserContact", "description": "Owner-only saved contacts and block states." },
+    "/users/{userId}/alerts/{alertId}": { "schema": "UserAlert", "description": "Per-user notifications." },
+    "/usernames/{handle}": { "schema": "UsernameClaim", "description": "Unique lowercase username registry." },
+    "/chats/{chatId}": { "schema": "Chat", "description": "Direct and group chats." },
+    "/chats/{chatId}/members/{memberUid}": { "schema": "ChatMember", "description": "Group membership and RBAC moderation roles." },
+    "/chats/{chatId}/messages/{messageId}": { "schema": "ChatMessage", "description": "Chat messages including E2EE ciphertext and metadata." },
+    "/chats/{chatId}/attachments/{attachmentId}": { "schema": "ChatAttachment", "description": "Small inline compressed voice notes, images, and PDFs." },
+    "/rooms/{roomId}": { "schema": "Room", "description": "Virtual rooms, watch parties, and live streams." },
+    "/rooms/{roomId}/messages/{messageId}": { "schema": "RoomMessage", "description": "Room live chat messages." },
+    "/events/{eventId}": { "schema": "CampusEvent", "description": "Campus events." },
+    "/events/{eventId}/rsvps/{uid}": { "schema": "EventRsvp", "description": "Event RSVPs." },
+    "/games/{gameId}": { "schema": "GameSession", "description": "Real-time multiplayer games." }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Campus Chat",
+  "description": "Your people, all in one place. Interactive campus messaging, groups, games, rooms, watch parties, live streams, and events demo app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

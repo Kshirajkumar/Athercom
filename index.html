@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <title>Campus Chat</title>
+    <meta name="description" content="Private, real-time messaging, groups, encrypted 1:1 chats, voice notes, shared rooms, games, and campus events." />
+    <meta property="og:title" content="Campus Chat" />
+    <meta property="og:description" content="Private, real-time messaging, groups, encrypted 1:1 chats, voice notes, shared rooms, games, and campus events." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('cc_theme_mode') || 'system';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          document.documentElement.classList.toggle('dark', isDark);
+          var dir = localStorage.getItem('cc_dir');
+          if (dir === 'rtl' || dir === 'ltr') document.documentElement.dir = dir;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
