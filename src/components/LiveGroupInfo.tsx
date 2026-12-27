@@ -1,26 +1,44 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, Megaphone } from 'lucide-react';
+import { Check, Copy, Megaphone, MessageCircle, Send, UserPlus } from 'lucide-react';
 import {
+  addMembersToGroupDb,
   leaveGroupChatDb,
   subscribeToChatMembers,
   updateGroupAnnouncementDb,
   updateMemberRoleDb,
   type DbChat,
   type DbChatMember,
+  type DbContact,
   type DbUserPublic,
 } from '../firebase/service';
+import {
+  buildGroupInviteUrl,
+  buildTelegramInviteUrl,
+  buildWhatsAppInviteUrl,
+} from '../utils/qrInvite';
 import { DetailPageLayout } from './layout/PageShell';
-import { Avatar, Button, ListSection, PageHeader, TextareaField, TextField } from './ui';
+import { Alert, Avatar, Button, ListSection, PageHeader, TextareaField, TextField } from './ui';
 
 interface LiveGroupInfoProps {
   chat: DbChat;
   me: DbUserPublic;
+  savedContacts?: DbContact[];
+  directory?: DbUserPublic[];
   onBack: () => void;
   onLeftGroup: () => void;
 }
 
-export function LiveGroupInfo({ chat, me, onBack, onLeftGroup }: LiveGroupInfoProps) {
+export function LiveGroupInfo({
+  chat,
+  me,
+  savedContacts = [],
+  directory = [],
+  onBack,
+  onLeftGroup,
+}: LiveGroupInfoProps) {
   const [members, setMembers] = useState<DbChatMember[]>([]);
+  const [addError, setAddError] = useState('');
+  const [addingUid, setAddingUid] = useState<string | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(true);
   const [editing, setEditing] = useState(false);
   const [summary, setSummary] = useState(chat.announcementSummary || '');
@@ -59,13 +77,32 @@ export function LiveGroupInfo({ chat, me, onBack, onLeftGroup }: LiveGroupInfoPr
     await updateMemberRoleDb(chat.id, m.uid, nextRole, m.muted);
   };
 
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://campuschat.app';
+  const groupInviteUrl = buildGroupInviteUrl(origin, chat.id, chat.name);
+  const memberUidSet = new Set(members.map((m) => m.uid));
+  const addableSavedContacts = savedContacts.filter((c) => !c.blocked && !memberUidSet.has(c.contactUid));
+  const savedUidSet = new Set(savedContacts.map((c) => c.contactUid));
+  const addableDirectory = directory.filter((u) => !memberUidSet.has(u.uid) && !savedUidSet.has(u.uid));
+
+  const handleAddMember = async (candidate: { uid: string; name: string; initial: string }) => {
+    setAddError('');
+    setAddingUid(candidate.uid);
+    try {
+      await addMembersToGroupDb(chat.id, [candidate]);
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : 'Could not add member to this group.');
+    } finally {
+      setAddingUid(null);
+    }
+  };
+
   return (
     <DetailPageLayout
       maxWidthClass="max-w-[600px]"
       header={<PageHeader title="Group details" onBack={onBack} backLabel="Back to chat" />}
     >
       {/* Group identity header */}
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Avatar glyph={chat.initial} size="xl" variant="solid" shape="rounded" />
         <div className="min-w-0 flex-1">
           <h1 className="m-0 truncate text-[22px] font-bold tracking-[-0.02em] text-[var(--label)]">
@@ -75,20 +112,42 @@ export function LiveGroupInfo({ chat, me, onBack, onLeftGroup }: LiveGroupInfoPr
             {members.length} {members.length === 1 ? 'member' : 'members'}
           </p>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={handleCopy}
-          leadingIcon={
-            copied ? (
-              <Check className="h-3.5 w-3.5 text-[var(--success)]" aria-hidden="true" />
-            ) : (
-              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            )
-          }
-        >
-          {copied ? 'Copied' : 'Copy invite'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleCopy}
+            leadingIcon={
+              copied ? (
+                <Check className="h-3.5 w-3.5 text-[var(--success)]" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )
+            }
+          >
+            {copied ? 'Copied' : 'Copy invite'}
+          </Button>
+          <a
+            href={buildWhatsAppInviteUrl(groupInviteUrl, me.name, undefined, chat.name)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-semibold text-white no-underline"
+            style={{ background: '#16a34a' }}
+          >
+            <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>WhatsApp</span>
+          </a>
+          <a
+            href={buildTelegramInviteUrl(groupInviteUrl, me.name, chat.name)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-semibold text-white no-underline"
+            style={{ background: '#0284c7' }}
+          >
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Telegram</span>
+          </a>
+        </div>
       </div>
 
       {/* Announcement section */}
@@ -179,6 +238,77 @@ export function LiveGroupInfo({ chat, me, onBack, onLeftGroup }: LiveGroupInfoPr
           </div>
         ))}
       </ListSection>
+
+      {/* Add saved contacts (admins & owners) */}
+      {isAdmin && (addableSavedContacts.length > 0 || addableDirectory.length > 0) && (
+        <div className="flex flex-col gap-3">
+          {addError && <Alert tone="danger">{addError}</Alert>}
+          <ListSection
+            title={
+              addableSavedContacts.length > 0
+                ? 'Add from saved contacts'
+                : 'Add campus peers'
+            }
+          >
+            {addableSavedContacts.map((c) => (
+              <div key={c.contactUid} className="flex items-center gap-3 px-4 py-3">
+                <Avatar glyph={c.initial} />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[14px] font-semibold text-[var(--label)]">
+                    {c.name}
+                  </span>
+                  <span className="truncate font-mono-tabular text-[12px] text-[var(--label-secondary)]">
+                    @{c.username}
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={addingUid === c.contactUid}
+                  onClick={() =>
+                    handleAddMember({
+                      uid: c.contactUid,
+                      name: c.name,
+                      initial: c.initial,
+                    })
+                  }
+                  leadingIcon={<UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  Add
+                </Button>
+              </div>
+            ))}
+            {addableDirectory.map((u) => (
+              <div key={u.uid} className="flex items-center gap-3 px-4 py-3">
+                <Avatar glyph={u.avatarGlyph} />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[14px] font-semibold text-[var(--label)]">
+                    {u.name}
+                  </span>
+                  <span className="truncate font-mono-tabular text-[12px] text-[var(--label-secondary)]">
+                    @{u.username}
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={addingUid === u.uid}
+                  onClick={() =>
+                    handleAddMember({
+                      uid: u.uid,
+                      name: u.name,
+                      initial: u.avatarGlyph,
+                    })
+                  }
+                  leadingIcon={<UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  Add
+                </Button>
+              </div>
+            ))}
+          </ListSection>
+        </div>
+      )}
 
       {/* Leave group */}
       <section className="border-t border-[var(--separator)] pt-5">

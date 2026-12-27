@@ -240,8 +240,8 @@ function ChessTurnGame({ onBack }: { onBack: () => void }) {
         }
       />
       <div className="soft-scroll flex flex-1 flex-col items-center justify-center gap-5 overflow-y-auto p-6">
-        <div className="content-inset-group !rounded-[18px] p-4">
-          <div className="mx-auto grid w-[240px] grid-cols-4 overflow-hidden rounded-[10px] border border-[var(--separator)]">
+        <div className="content-inset-group w-full max-w-[272px] !rounded-[18px] p-4">
+          <div className="mx-auto grid w-full max-w-[240px] grid-cols-4 overflow-hidden rounded-[10px] border border-[var(--separator)]">
             {['♜', '', '♛', '♚', '', '♟', '', '♟', '♙', '♘', '', '♙', '♖', '', '♕', '♔'].map((piece, idx) => {
               const row = Math.floor(idx / 4);
               const col = idx % 4;
@@ -249,7 +249,7 @@ function ChessTurnGame({ onBack }: { onBack: () => void }) {
               return (
                 <div
                   key={idx}
-                  className={`grid aspect-square place-items-center text-[26px] ${
+                  className={`grid aspect-square place-items-center text-[clamp(20px,6vw,26px)] ${
                     dark ? 'bg-[var(--accent-soft)]' : 'bg-[var(--background-elevated)]'
                   }`}
                 >
@@ -267,11 +267,11 @@ function ChessTurnGame({ onBack }: { onBack: () => void }) {
               fullWidth
               variant={played === m.move ? 'primary' : 'secondary'}
               onClick={() => setPlayed(m.move)}
-              className="!h-11 !justify-between"
+              className="!h-11 !justify-between !overflow-hidden"
             >
-              <span className="font-mono-tabular font-semibold">{m.move}</span>
+              <span className="shrink-0 font-mono-tabular font-semibold">{m.move}</span>
               <span
-                className={`truncate ps-3 text-[12.5px] font-normal ${
+                className={`min-w-0 flex-1 truncate ps-3 text-end text-[12.5px] font-normal ${
                   played === m.move ? 'opacity-90' : 'text-[var(--label-secondary)]'
                 }`}
               >
@@ -508,8 +508,8 @@ export function GamesScreen({ activeGame, onSelectGame }: GamesScreenProps) {
           </Button>
         </div>
 
-        {/* Clean 2-col game list */}
-        <div className="grid grid-cols-2 gap-2.5">
+        {/* Clean responsive game grid (1-col below 340px, 2-col on standard phones+) */}
+        <div className="grid grid-cols-1 gap-2.5 min-[340px]:grid-cols-2">
           {GAME_TILES.map((game) => {
             const Icon = GAME_ICON_MAP[game.id];
             return (
@@ -517,14 +517,14 @@ export function GamesScreen({ activeGame, onSelectGame }: GamesScreenProps) {
                 key={game.id}
                 type="button"
                 onClick={() => onSelectGame(game.id)}
-                className="content-inset-group flex flex-col items-start gap-2.5 p-3.5 text-start transition-colors hover:bg-[var(--fill-hover)] cursor-pointer"
+                className="content-inset-group flex min-w-0 flex-col items-start gap-2.5 p-3.5 text-start transition-colors hover:bg-[var(--fill-hover)] cursor-pointer"
               >
-                <div className="grid h-9 w-9 place-items-center rounded-[10px] bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-[var(--accent-soft)] text-[var(--accent-text)]">
                   <Icon className="h-4 w-4" strokeWidth={1.9} aria-hidden="true" />
                 </div>
-                <div>
-                  <div className="text-[14px] font-semibold text-[var(--label)]">{game.name}</div>
-                  <div className="mt-0.5 text-[12px] leading-snug text-[var(--label-secondary)]">
+                <div className="min-w-0 w-full">
+                  <div className="truncate text-[14px] font-semibold text-[var(--label)]">{game.name}</div>
+                  <div className="safe-text mt-0.5 text-[12px] leading-snug text-[var(--label-secondary)]">
                     {game.tagline}
                   </div>
                 </div>

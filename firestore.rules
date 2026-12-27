@@ -74,7 +74,7 @@ service cloud.firestore {
 
     function isValidUserPrivate(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'theme', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'theme', 'showLastSeen', 'readReceipts', 'showPreviews', 'pushEnabled', 'soundsAndMotion', 'ambientLighting', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'theme', 'showLastSeen', 'readReceipts', 'showPreviews', 'pushEnabled', 'soundsAndMotion', 'ambientLighting', 'phone', 'usernameChosen', 'updatedAt']) &&
         data.uid == userId &&
         data.email is string && data.email.size() <= 160 &&
         data.theme in ['system', 'light', 'dark'] &&
@@ -84,6 +84,8 @@ service cloud.firestore {
         (!('pushEnabled' in data) || data.pushEnabled is bool) &&
         (!('soundsAndMotion' in data) || data.soundsAndMotion is bool) &&
         (!('ambientLighting' in data) || data.ambientLighting is bool) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
+        (!('usernameChosen' in data) || data.usernameChosen is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -98,12 +100,13 @@ service cloud.firestore {
 
     function isValidContact(data) {
       return data.keys().hasAll(['contactUid', 'name', 'username', 'initial', 'status', 'blocked', 'createdAt']) &&
-        data.keys().hasOnly(['contactUid', 'name', 'username', 'initial', 'status', 'blocked', 'createdAt']) &&
+        data.keys().hasOnly(['contactUid', 'name', 'username', 'initial', 'status', 'phone', 'blocked', 'createdAt']) &&
         isValidId(data.contactUid) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
         data.username is string && data.username.size() >= 3 && data.username.size() <= 20 &&
         data.initial is string && data.initial.size() >= 1 && data.initial.size() <= 2 &&
         data.status is string && data.status.size() <= 40 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 24)) &&
         data.blocked is bool &&
         data.createdAt is timestamp;
     }
@@ -282,7 +285,7 @@ service cloud.firestore {
           isValidUserPrivate(incoming(), userId) &&
           incoming().uid == existing().uid &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'theme', 'showLastSeen', 'readReceipts', 'showPreviews', 'pushEnabled', 'soundsAndMotion', 'ambientLighting', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'theme', 'showLastSeen', 'readReceipts', 'showPreviews', 'pushEnabled', 'soundsAndMotion', 'ambientLighting', 'phone', 'usernameChosen', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(docId);
       }
 
@@ -298,7 +301,7 @@ service cloud.firestore {
           isValidContact(incoming()) &&
           incoming().contactUid == existing().contactUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'initial', 'status', 'blocked']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'initial', 'status', 'phone', 'blocked']);
         allow delete: if isOwner(userId) && isValidId(contactUid);
       }
 

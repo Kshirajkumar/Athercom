@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { MainTab, ScreenId, UserProfile } from '../types';
 import { computeSlidingThumbOffset } from '../utils/liquid';
+import { PWAInstallButton } from './PWAInstallButton';
 import { Avatar } from './ui';
 
 interface BottomNavProps {
@@ -42,7 +43,7 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
   return (
     <nav
       aria-label="Main navigation"
-      className="glass-floating fixed start-3 end-3 bottom-[max(12px,env(safe-area-inset-bottom))] z-30 mx-auto h-[64px] max-w-[440px] rounded-full p-1.5 lg:hidden"
+      className="glass-floating fixed start-[max(10px,env(safe-area-inset-left))] end-[max(10px,env(safe-area-inset-right))] bottom-[max(10px,env(safe-area-inset-bottom))] z-30 mx-auto h-[62px] max-w-[440px] rounded-full p-1 lg:hidden"
     >
       <div className="relative grid h-full w-full grid-cols-5">
         {/* Sliding Liquid Glass active lens */}
@@ -62,20 +63,20 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
               type="button"
               onClick={() => onSelectTab(id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative z-10 flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-full px-1 text-[11px] font-medium transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
+              className={`relative z-10 flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-full px-0.5 text-[clamp(9.5px,2.8vw,11px)] font-medium transition-all duration-200 cursor-pointer active:scale-95 ${
                 isActive
                   ? 'nav-item-active'
                   : 'text-[var(--label-secondary)] hover:text-[var(--label)]'
               }`}
             >
               <Icon
-                className={`h-[19px] w-[19px] transition-transform duration-300 ease-[var(--ease-spring)] ${
+                className={`h-[18px] w-[18px] shrink-0 transition-transform duration-300 ease-[var(--ease-spring)] sm:h-[19px] sm:w-[19px] ${
                   isActive ? '-translate-y-[1px] scale-110' : ''
                 }`}
                 strokeWidth={isActive ? 2.25 : 1.75}
                 aria-hidden="true"
               />
-              <span className="leading-none">{label}</span>
+              <span className="max-w-full truncate px-0.5 leading-none">{label}</span>
             </button>
           );
         })}
@@ -227,6 +228,9 @@ export function DesktopSidebar({
 
       {/* Footer appearance & user */}
       <div className="mt-auto flex flex-col gap-1 border-t border-[var(--separator)] pt-3">
+        <div className="px-0.5 empty:hidden">
+          <PWAInstallButton compact fullWidth />
+        </div>
         <button
           type="button"
           onClick={onToggleTheme}

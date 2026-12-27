@@ -109,6 +109,7 @@ export interface DbContact {
   username: string;
   initial: string;
   status: string;
+  phone?: string;
   blocked: boolean;
 }
 
@@ -209,12 +210,18 @@ export async function signOutFirebase(): Promise<void> {
 // ---------- User Profile & Keys ----------
 export async function ensureUserDocs(
   user: User
-): Promise<{ publicProfile: DbUserPublic; settings: AppSettings }> {
+): Promise<{
+  publicProfile: DbUserPublic;
+  settings: AppSettings;
+  phone: string;
+  needsUsernameSetup: boolean;
+}> {
   const pubRef = doc(db, 'users', user.uid);
   const privRef = doc(db, 'users', user.uid, 'private', 'info');
   const keys = await getOrCreateLocalKeyPair(user.uid);
 
   let pubData: DbUserPublic | null = null;
+  let createdFreshAccount = false;
   try {
     const snap = await getDoc(pubRef);
     if (snap.exists()) {
@@ -228,6 +235,7 @@ export async function ensureUserDocs(
         pubData = { ...pubData, publicKeyJwk: keys.publicKeyJwk, online: true };
       }
     } else {
+      createdFreshAccount = true;
       const baseName = (user.displayName || user.email?.split('@')[0] || 'Student').slice(0, 40);
       const rawHandle = baseName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 14) || 'student';
       const fallbackHandle = `${rawHandle}${user.uid.slice(0, 4).toLowerCase()}`.slice(0, 20);
@@ -276,6 +284,8 @@ export async function ensureUserDocs(
     pushEnabled: true,
     soundsAndMotion: true,
   };
+  let phone = '';
+  let needsUsernameSetup = createdFreshAccount;
 
   try {
     const privSnap = await getDoc(privRef);
@@ -289,6 +299,12 @@ export async function ensureUserDocs(
         pushEnabled: Boolean(d.pushEnabled ?? true),
         soundsAndMotion: Boolean(d.soundsAndMotion ?? true),
       };
+      phone = typeof d.phone === 'string' ? d.phone : '';
+      if (d.usernameChosen === false) {
+        needsUsernameSetup = true;
+      } else if (d.usernameChosen === true) {
+        needsUsernameSetup = false;
+      }
     } else {
       await setDoc(privRef, {
         uid: user.uid,
@@ -300,6 +316,8 @@ export async function ensureUserDocs(
         pushEnabled: true,
         soundsAndMotion: true,
         ambientLighting: true,
+        phone: '',
+        usernameChosen: !createdFreshAccount,
         updatedAt: serverTimestamp(),
       });
     }
@@ -307,17 +325,40 @@ export async function ensureUserDocs(
     handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}/private/info`);
   }
 
-  return { publicProfile: pubData!, settings };
+  return { publicProfile: pubData!, settings, phone, needsUsernameSetup };
+}
+
+export async function checkUsernameAvailabilityDb(
+  handle: string,
+  currentUid?: string
+): Promise<{ available: boolean; clean: string; lower: string }> {
+  const clean = handle.trim().replace(/^@+/, '');
+  const lower = clean.toLowerCase();
+  if (!/^[a-z0-9_]{3,20}$/.test(lower)) {
+    return { available: false, clean, lower };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'usernames', lower));
+    if (!snap.exists()) {
+      return { available: true, clean, lower };
+    }
+    const ownerUid = snap.data().uid as string | undefined;
+    return { available: Boolean(currentUid && ownerUid === currentUid), clean, lower };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `usernames/${lower}`);
+  }
 }
 
 export async function claimAndSetUsername(
   uid: string,
-  newUsername: string
+  newUsername: string,
+  previousUsername?: string
 ): Promise<string> {
   const clean = newUsername.trim().replace(/^@+/, '');
   const lower = clean.toLowerCase();
   const handleRef = doc(db, 'usernames', lower);
   const pubRef = doc(db, 'users', uid);
+  const privRef = doc(db, 'users', uid, 'private', 'info');
 
   try {
     const existing = await getDoc(handleRef);
@@ -332,9 +373,21 @@ export async function claimAndSetUsername(
         createdAt: serverTimestamp(),
       });
     }
+    const prevLower = (previousUsername ?? '').trim().replace(/^@+/, '').toLowerCase();
+    if (prevLower && prevLower !== lower && /^[a-z0-9_]{3,20}$/.test(prevLower)) {
+      const prevRef = doc(db, 'usernames', prevLower);
+      const prevSnap = await getDoc(prevRef);
+      if (prevSnap.exists() && prevSnap.data().uid === uid) {
+        batch.delete(prevRef);
+      }
+    }
     batch.update(pubRef, {
       username: clean,
       usernameLower: lower,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(privRef, {
+      usernameChosen: true,
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
@@ -349,8 +402,16 @@ export async function claimAndSetUsername(
 
 export async function updatePublicProfileDb(
   uid: string,
-  patch: Partial<UserProfile>
+  patch: Partial<UserProfile>,
+  previousUsername?: string
 ): Promise<void> {
+  if (patch.username !== undefined) {
+    const nextClean = patch.username.trim().replace(/^@+/, '');
+    const prevClean = (previousUsername ?? '').trim().replace(/^@+/, '');
+    if (nextClean.toLowerCase() !== prevClean.toLowerCase()) {
+      await claimAndSetUsername(uid, nextClean, prevClean);
+    }
+  }
   const pubRef = doc(db, 'users', uid);
   const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (patch.name !== undefined) payload.name = patch.name.slice(0, 60);
@@ -358,25 +419,27 @@ export async function updatePublicProfileDb(
   if (patch.status !== undefined) payload.status = patch.status.slice(0, 40);
   if (patch.avatarGlyph !== undefined) payload.avatarGlyph = patch.avatarGlyph.slice(0, 4);
   if (patch.themeColor !== undefined) payload.themeColor = patch.themeColor;
-  if (patch.username !== undefined) {
-    payload.username = patch.username.slice(0, 20);
-    payload.usernameLower = patch.username.toLowerCase().slice(0, 20);
-  }
-  try {
-    await updateDoc(pubRef, payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  if (Object.keys(payload).length > 1) {
+    try {
+      await updateDoc(pubRef, payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+    }
   }
 }
 
 export async function updatePrivateSettingsDb(
   uid: string,
-  patch: Partial<AppSettings> & { ambientLighting?: boolean }
+  patch: Partial<AppSettings> & { ambientLighting?: boolean; phone?: string; usernameChosen?: boolean }
 ): Promise<void> {
   const privRef = doc(db, 'users', uid, 'private', 'info');
+  const sanitized = { ...patch };
+  if (sanitized.phone !== undefined) {
+    sanitized.phone = sanitized.phone.trim().slice(0, 24);
+  }
   try {
     await updateDoc(privRef, {
-      ...patch,
+      ...sanitized,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -441,7 +504,11 @@ export function subscribeToContacts(
   );
 }
 
-export async function saveContact(uid: string, peer: DbUserPublic): Promise<void> {
+export async function saveContact(
+  uid: string,
+  peer: DbUserPublic,
+  phone?: string
+): Promise<void> {
   const path = `users/${uid}/contacts/${peer.uid}`;
   try {
     await setDoc(doc(db, 'users', uid, 'contacts', peer.uid), {
@@ -450,6 +517,7 @@ export async function saveContact(uid: string, peer: DbUserPublic): Promise<void
       username: peer.username,
       initial: peer.avatarGlyph.slice(0, 1).toUpperCase(),
       status: peer.status || 'Online',
+      ...(phone && phone.trim().length > 0 ? { phone: phone.trim().slice(0, 24) } : {}),
       blocked: false,
       createdAt: serverTimestamp(),
     });
@@ -470,6 +538,15 @@ export async function toggleBlockContactDb(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteContactDb(uid: string, contactUid: string): Promise<void> {
+  const path = `users/${uid}/contacts/${contactUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'contacts', contactUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -650,6 +727,34 @@ export async function leaveGroupChatDb(chatId: string, uid: string): Promise<voi
       updatedAt: serverTimestamp(),
     });
     batch.delete(doc(db, 'chats', chatId, 'members', uid));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `chats/${chatId}`);
+  }
+}
+
+export async function addMembersToGroupDb(
+  chatId: string,
+  members: Array<{ uid: string; name: string; initial: string }>
+): Promise<void> {
+  if (members.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    const ids = members.map((m) => m.uid);
+    batch.update(doc(db, 'chats', chatId), {
+      memberIds: arrayUnion(...ids),
+      updatedAt: serverTimestamp(),
+    });
+    for (const m of members) {
+      batch.set(doc(db, 'chats', chatId, 'members', m.uid), {
+        uid: m.uid,
+        name: m.name.slice(0, 60),
+        initial: (m.initial.slice(0, 1) || m.name.charAt(0) || 'C').toUpperCase(),
+        role: 'member',
+        muted: false,
+        joinedAt: serverTimestamp(),
+      });
+    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `chats/${chatId}`);

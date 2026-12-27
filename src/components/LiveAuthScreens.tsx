@@ -2,11 +2,14 @@ import { useState, type FormEvent } from 'react';
 import { Lock, Moon, ShieldCheck, Sun, Users, WifiOff } from 'lucide-react';
 import { MOOD_PRESETS, type MoodId } from '../utils/liquid';
 import { validateEmail } from '../utils/logic';
+import { isUnauthorizedDomainError } from '../utils/qrInvite';
+import { PWAInstallButton } from './PWAInstallButton';
 import { Alert, Avatar, Button, SegmentedControl, TextField } from './ui';
 
 interface LiveSignInProps {
   busy: boolean;
   error: string;
+  inviteHint?: string | null;
   onEmailSignIn: (email: string, password: string) => void;
   onEmailSignUp: (email: string, password: string, displayName: string) => void;
   onGoogleSignIn: () => void;
@@ -42,6 +45,7 @@ function GoogleMark() {
 export function LiveSignInScreen({
   busy,
   error,
+  inviteHint,
   onEmailSignIn,
   onEmailSignUp,
   onGoogleSignIn,
@@ -99,15 +103,17 @@ export function LiveSignInScreen({
   return (
     <div className="ambient-canvas flex min-h-full w-full flex-col">
       {/* Liquid Glass floating top toolbar */}
-      <header className="glass-bar sticky top-0 z-20 flex h-16 w-full shrink-0 items-center justify-between gap-4 border-b px-5 sm:px-8">
-        <div className="flex items-center gap-2.5 shrink-0">
+      <header className="glass-bar sticky top-0 z-20 flex min-h-14 w-full shrink-0 items-center justify-between gap-2 border-b px-3.5 pt-[env(safe-area-inset-top)] sm:min-h-16 sm:gap-4 sm:px-8">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <Avatar glyph="C" size="sm" variant="solid" shape="rounded" />
-          <span className="text-[16px] font-bold tracking-[-0.02em] text-[var(--label)] whitespace-nowrap">
+          <span className="truncate text-[clamp(14.5px,3.6vw,16px)] font-bold tracking-[-0.02em] text-[var(--label)]">
             Campus Chat
           </span>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <PWAInstallButton compact />
+
           {/* Interactive ambient mood switcher */}
           <div
             role="group"
@@ -150,15 +156,15 @@ export function LiveSignInScreen({
       </header>
 
       {/* Main split workspace */}
-      <div className="mx-auto flex w-full max-w-[1060px] flex-1 items-center justify-center px-5 py-8 sm:px-8 lg:py-16">
-        <div className="grid w-full items-center gap-12 lg:grid-cols-[1.15fr_412px] lg:gap-16">
+      <div className="safe-px mx-auto flex w-full max-w-[1060px] flex-1 items-center justify-center px-3.5 py-6 sm:px-8 sm:py-10 lg:py-16">
+        <div className="grid w-full items-center gap-10 lg:grid-cols-[1.15fr_412px] lg:gap-16">
           {/* Editorial left column (desktop) */}
           <div className="hidden flex-col gap-8 lg:flex">
             <div className="flex flex-col gap-4">
               <p className="m-0 text-[13px] font-semibold tracking-[0.02em] text-[var(--accent-text)]">
                 Real-time campus messaging
               </p>
-              <h1 className="m-0 max-w-[18ch] text-[44px] leading-[1.08] font-bold tracking-[-0.03em] text-[var(--label)] [text-wrap:balance]">
+              <h1 className="m-0 max-w-[18ch] text-[clamp(30px,3.2vw,44px)] leading-[1.08] font-bold tracking-[-0.03em] text-[var(--label)] [text-wrap:balance]">
                 One luminous place for study groups, rooms, and direct chats.
               </h1>
               <p className="m-0 max-w-[468px] text-[15px] leading-[1.6] text-[var(--label-secondary)] [text-wrap:pretty]">
@@ -210,9 +216,14 @@ export function LiveSignInScreen({
           </div>
 
           {/* Luminous Liquid Glass auth card */}
-          <div className="content-grouped-card animate-sheet mx-auto w-full max-w-[412px] p-6 sm:p-8">
-            <div className="mb-6">
-              <h2 className="m-0 text-[24px] leading-tight font-bold tracking-[-0.025em] text-[var(--label)]">
+          <div className="content-grouped-card animate-sheet mx-auto w-full max-w-[412px] p-4 min-[360px]:p-6 sm:p-8">
+            <div className="mb-5 sm:mb-6">
+              {inviteHint && (
+                <div className="mb-3.5 rounded-[12px] border border-[var(--accent-text)]/30 bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12.5px] font-medium leading-snug text-[var(--accent-text)]">
+                  {inviteHint}
+                </div>
+              )}
+              <h2 className="m-0 text-[clamp(20px,5.2vw,24px)] leading-tight font-bold tracking-[-0.025em] text-[var(--label)]">
                 {mode === 'login' ? 'Sign in to Campus Chat' : 'Create your account'}
               </h2>
               <p className="m-0 mt-1.5 text-[13.5px] leading-snug text-[var(--label-secondary)]">
@@ -302,7 +313,19 @@ export function LiveSignInScreen({
                 }}
               />
 
-              {error && <Alert tone="danger">{error}</Alert>}
+              {error && (
+                <div className="flex flex-col gap-2">
+                  <Alert tone="danger">{error}</Alert>
+                  {isUnauthorizedDomainError(error) && typeof window !== 'undefined' && (
+                    <p className="m-0 px-1 text-[12px] leading-snug text-[var(--label-secondary)]">
+                      Domain to add:{' '}
+                      <span className="font-mono-tabular font-semibold text-[var(--label)]">
+                        {window.location.hostname}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              )}
 
               <Button
                 type="submit"

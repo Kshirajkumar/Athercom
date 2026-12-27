@@ -4,21 +4,28 @@ import {
   Bell,
   Calendar,
   Lock,
+  MessageCircle,
   MessageSquarePlus,
   Moon,
   Plus,
+  QrCode,
   Radio,
+  ScanLine,
+  Search,
+  Send,
   Settings,
   Sun,
   UserPlus,
 } from 'lucide-react';
 import { auth, testConnection } from './firebase/config';
 import {
+  addMembersToGroupDb,
   claimAndSetUsername,
   createEventDb,
   createGroupChatDb,
   createMultiplayerGameDb,
   createRoomDb,
+  deleteContactDb,
   deleteUserAccountData,
   ensureUserDocs,
   getOrCreateDirectChat,
@@ -65,6 +72,8 @@ import { LiveRoomStage } from './components/LiveRoomStage';
 import { GamesScreen } from './components/GamesScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { ProfileScreen, SettingsScreen } from './components/UtilityScreens';
+import { QrContactsHub, type QrHubTab } from './components/QrContactsHub';
+import { ScannedProfileDialog } from './components/ScannedProfileDialog';
 import { DetailPageLayout } from './components/layout/PageShell';
 import {
   Alert,
@@ -92,6 +101,17 @@ import type {
 } from './types';
 import { playUiSound } from './utils/feedback';
 import { getMoodPreset, isMoodId, type MoodId } from './utils/liquid';
+import {
+  buildProfileInviteUrl,
+  buildTelegramInviteUrl,
+  buildWhatsAppInviteUrl,
+  formatAuthError,
+  PENDING_INVITE_KEY,
+  readPendingInviteFromUrl,
+  validatePhoneNumber,
+  type ParsedQrInvite,
+} from './utils/qrInvite';
+import { useAppViewport } from './hooks/useAppViewport';
 
 type FilterMode = 'all' | 'groups' | 'unread';
 
@@ -132,9 +152,12 @@ function writeStoredMood(mood: MoodId) {
 }
 
 function CampusChatApp() {
+  const { keyboardOpen } = useAppViewport();
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [me, setMe] = useState<DbUserPublic | null>(null);
+  const [myPhone, setMyPhone] = useState('');
+  const [needsUsernameOnboarding, setNeedsUsernameOnboarding] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
   const [verifySent, setVerifySent] = useState(false);
@@ -174,8 +197,13 @@ function CampusChatApp() {
   // Modals
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [groupNameInput, setGroupNameInput] = useState('');
+  const [selectedGroupMemberUids, setSelectedGroupMemberUids] = useState<Set<string>>(new Set());
   const [addFriendOpen, setAddFriendOpen] = useState(false);
   const [friendHandleInput, setFriendHandleInput] = useState('');
+  const [friendPhoneInput, setFriendPhoneInput] = useState('');
+  const [friendLookupBusy, setFriendLookupBusy] = useState(false);
+  const [friendLookupDone, setFriendLookupDone] = useState(false);
+  const [foundFriend, setFoundFriend] = useState<DbUserPublic | null>(null);
   const [modalError, setModalError] = useState('');
   const [newRoomOpen, setNewRoomOpen] = useState(false);
   const [roomTitleInput, setRoomTitleInput] = useState('');
@@ -185,6 +213,51 @@ function CampusChatApp() {
   const [evSchedule, setEvSchedule] = useState('');
   const [evLocation, setEvLocation] = useState('');
   const [seeding, setSeeding] = useState(false);
+
+  // QR Code, Scanner, Scanned Profile & Invite Deep-Link state
+  const [qrHubOpen, setQrHubOpen] = useState(false);
+  const [qrHubTab, setQrHubTab] = useState<QrHubTab>('my-qr');
+  const [scannedProfile, setScannedProfile] = useState<DbUserPublic | null>(null);
+  const [inviteHint, setInviteHint] = useState<string | null>(null);
+
+  const openQrHub = (tab: QrHubTab) => {
+    setQrHubTab(tab);
+    setQrHubOpen(true);
+    playUiSound('pop', settings.soundsAndMotion);
+  };
+
+  // Capture ?add=<uid> / ?ref=<handle> deep links from QR scans, WhatsApp & Telegram invites
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const parsed = readPendingInviteFromUrl(window.location.search);
+    if (parsed) {
+      try {
+        localStorage.setItem(PENDING_INVITE_KEY, JSON.stringify(parsed));
+      } catch {
+        // Ignore storage restrictions
+      }
+      setInviteHint(
+        parsed.ref
+          ? `You were invited by @${parsed.ref}. Sign in or create an account to connect automatically.`
+          : 'You opened a friend invite link. Sign in or create an account to save them and start messaging.'
+      );
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else {
+      try {
+        const stored = localStorage.getItem(PENDING_INVITE_KEY);
+        if (stored) {
+          const restored = JSON.parse(stored) as ParsedQrInvite;
+          setInviteHint(
+            restored.ref
+              ? `You were invited by @${restored.ref}. Sign in or create an account to connect automatically.`
+              : 'You opened a friend invite link. Sign in or create an account to save them and start messaging.'
+          );
+        }
+      } catch {
+        // Ignore malformed storage
+      }
+    }
+  }, []);
 
   // Startup Firestore connection validation + network listeners
   useEffect(() => {
@@ -205,6 +278,8 @@ function CampusChatApp() {
       setFbUser(user);
       if (!user) {
         setMe(null);
+        setMyPhone('');
+        setNeedsUsernameOnboarding(false);
         setChats([]);
         setContacts([]);
         setAlerts([]);
@@ -212,9 +287,19 @@ function CampusChatApp() {
         return;
       }
       try {
-        const { publicProfile, settings: loadedSettings } = await ensureUserDocs(user);
+        const {
+          publicProfile,
+          settings: loadedSettings,
+          phone,
+          needsUsernameSetup,
+        } = await ensureUserDocs(user);
         setMe(publicProfile);
         setSettings(loadedSettings);
+        setMyPhone(phone);
+        setNeedsUsernameOnboarding(needsUsernameSetup);
+        if (needsUsernameSetup) {
+          setActiveScreen('username');
+        }
         writeStoredThemeMode(loadedSettings.theme);
         const dir = await listPublicDirectory(user.uid);
         setDirectory(dir);
@@ -251,6 +336,39 @@ function CampusChatApp() {
       unsubEvents();
       unsubGames();
     };
+  }, [authReady, uid]);
+
+  // Resolve pending deep-link invite after authentication completes
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(PENDING_INVITE_KEY);
+      if (raw) localStorage.removeItem(PENDING_INVITE_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    setInviteHint(null);
+    let parsed: ParsedQrInvite | null = null;
+    try {
+      parsed = JSON.parse(raw) as ParsedQrInvite;
+    } catch {
+      return;
+    }
+    if (!parsed || (parsed.kind === 'uid' && parsed.value === uid)) return;
+    const lookup =
+      parsed.kind === 'uid'
+        ? getPublicUser(parsed.value)
+        : lookupUserByUsername(parsed.value);
+    lookup
+      .then((found) => {
+        if (found && found.uid !== uid) {
+          setScannedProfile(found);
+          playUiSound('pop', true);
+        }
+      })
+      .catch(() => {});
   }, [authReady, uid]);
 
   // Persist & apply light/dark/system theme class
@@ -380,7 +498,8 @@ function CampusChatApp() {
         (c) =>
           !q ||
           c.name.toLowerCase().includes(q) ||
-          c.username.toLowerCase().includes(q)
+          c.username.toLowerCase().includes(q) ||
+          (c.phone ? c.phone.toLowerCase().includes(q) : false)
       );
   }, [contacts, contactQuery]);
 
@@ -405,6 +524,7 @@ function CampusChatApp() {
         <LiveSignInScreen
           busy={authBusy}
           error={authError}
+          inviteHint={inviteHint}
           isDark={isDarkNow}
           mood={mood}
           onChangeMood={handleChangeMood}
@@ -416,7 +536,9 @@ function CampusChatApp() {
               await signInWithGooglePopup();
               playUiSound('tap', settings.soundsAndMotion);
             } catch (err) {
-              setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+              setAuthError(
+                formatAuthError(err, typeof window !== 'undefined' ? window.location.hostname : '')
+              );
             } finally {
               setAuthBusy(false);
             }
@@ -428,9 +550,7 @@ function CampusChatApp() {
               await signInEmailPass(email, password);
             } catch (err) {
               setAuthError(
-                err instanceof Error
-                  ? err.message
-                  : 'Sign-in failed. Make sure Email/Password is enabled in Firebase Auth.'
+                formatAuthError(err, typeof window !== 'undefined' ? window.location.hostname : '')
               );
             } finally {
               setAuthBusy(false);
@@ -443,9 +563,7 @@ function CampusChatApp() {
               await signUpEmailPass(email, password, displayName);
             } catch (err) {
               setAuthError(
-                err instanceof Error
-                  ? err.message
-                  : 'Sign-up failed. Make sure Email/Password is enabled in Firebase Auth.'
+                formatAuthError(err, typeof window !== 'undefined' ? window.location.hostname : '')
               );
             } finally {
               setAuthBusy(false);
@@ -456,18 +574,21 @@ function CampusChatApp() {
     );
   }
 
-  // Username picker screen
+  // Username picker screen (post-signup onboarding & profile edits)
   if (activeScreen === 'username') {
     return (
       <main className="content-canvas h-full w-full overflow-y-auto">
         <UsernameScreen
           initialUsername={me.username}
+          uid={me.uid}
+          isOnboarding={needsUsernameOnboarding}
           onBack={() => setActiveScreen('chats')}
           onContinue={async (clean) => {
-            const saved = await claimAndSetUsername(me.uid, clean);
+            const saved = await claimAndSetUsername(me.uid, clean, me.username);
             setMe((prev) =>
               prev ? { ...prev, username: saved, usernameLower: saved.toLowerCase() } : prev
             );
+            setNeedsUsernameOnboarding(false);
             setActiveScreen('chats');
           }}
         />
@@ -490,6 +611,7 @@ function CampusChatApp() {
     status: me.status,
     avatarGlyph: me.avatarGlyph,
     themeColor: me.themeColor,
+    phone: myPhone || undefined,
   };
 
   const contactViews: Contact[] = contacts.map((c) => ({
@@ -498,6 +620,7 @@ function CampusChatApp() {
     initial: c.initial,
     username: c.username,
     status: c.status,
+    phone: c.phone,
     blocked: c.blocked,
   }));
 
@@ -561,25 +684,131 @@ function CampusChatApp() {
     setActiveScreen('games');
   };
 
-  const handleAddFriendSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUpdateProfile = async (patch: Partial<UserProfile>) => {
+    const { phone: phonePatch, ...publicPatch } = patch;
+    if (phonePatch !== undefined) {
+      const trimmedPhone = phonePatch.trim();
+      if (trimmedPhone) {
+        const check = validatePhoneNumber(trimmedPhone);
+        if (!check.valid) {
+          throw new Error(check.error ?? 'Enter a valid 7 to 15 digit phone number.');
+        }
+        await updatePrivateSettingsDb(me.uid, { phone: check.normalized });
+        setMyPhone(check.normalized);
+      } else {
+        await updatePrivateSettingsDb(me.uid, { phone: '' });
+        setMyPhone('');
+      }
+    }
+    if (Object.keys(publicPatch).length > 0) {
+      await updatePublicProfileDb(me.uid, publicPatch, me.username);
+      setMe((prev) =>
+        prev
+          ? {
+              ...prev,
+              ...publicPatch,
+              ...(publicPatch.username ? { usernameLower: publicPatch.username.toLowerCase() } : {}),
+            }
+          : prev
+      );
+    }
+  };
+
+  const runFriendLookup = async (rawHandle: string) => {
+    const clean = rawHandle.trim().replace(/^@+/, '');
+    if (clean.length < 3) {
+      setModalError('Enter at least 3 characters of their @username.');
+      setFoundFriend(null);
+      setFriendLookupDone(false);
+      return;
+    }
     setModalError('');
+    setFriendLookupBusy(true);
     try {
-      const found = await lookupUserByUsername(friendHandleInput);
-      if (!found) {
-        setModalError('No user found with that @username.');
+      const found = await lookupUserByUsername(clean);
+      if (found && found.uid === me.uid) {
+        setFoundFriend(null);
+        setFriendLookupDone(false);
+        setModalError('You cannot add yourself as a contact.');
         return;
       }
-      if (found.uid === me.uid) {
-        setModalError('You cannot add yourself.');
+      setFoundFriend(found);
+      setFriendLookupDone(true);
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'Could not search user.');
+      setFoundFriend(null);
+      setFriendLookupDone(false);
+    } finally {
+      setFriendLookupBusy(false);
+    }
+  };
+
+  const openAddFriendModal = (prefillHandle = '', autoLookup = false) => {
+    setModalError('');
+    setFriendHandleInput(prefillHandle);
+    setFriendPhoneInput('');
+    setFoundFriend(null);
+    setFriendLookupDone(false);
+    setFriendLookupBusy(false);
+    setAddFriendOpen(true);
+    if (autoLookup && prefillHandle.trim().replace(/^@+/, '').length >= 3) {
+      void runFriendLookup(prefillHandle);
+    }
+  };
+
+  const handleSaveFoundFriend = async (andMessage = false) => {
+    if (!foundFriend) return;
+    setModalError('');
+    let normalizedPhone = '';
+    if (friendPhoneInput.trim()) {
+      const phoneCheck = validatePhoneNumber(friendPhoneInput);
+      if (!phoneCheck.valid) {
+        setModalError(phoneCheck.error ?? 'Invalid phone number.');
         return;
       }
-      await saveContact(me.uid, found);
+      normalizedPhone = phoneCheck.normalized;
+    }
+    try {
+      const peerToSave = foundFriend;
+      await saveContact(me.uid, peerToSave, normalizedPhone || undefined);
       setFriendHandleInput('');
+      setFriendPhoneInput('');
+      setFoundFriend(null);
+      setFriendLookupDone(false);
       setAddFriendOpen(false);
       playUiSound('tap', settings.soundsAndMotion);
+      if (andMessage) {
+        await handleStartDirectChat(peerToSave);
+      }
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Could not add contact.');
+      setModalError(err instanceof Error ? err.message : 'Could not save contact.');
+    }
+  };
+
+  const handleAddFriendSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (foundFriend && foundFriend.username.toLowerCase() === friendHandleInput.trim().replace(/^@+/, '').toLowerCase()) {
+      await handleSaveFoundFriend(false);
+      return;
+    }
+    await runFriendLookup(friendHandleInput);
+  };
+
+  const handleResolveQrInvite = async (invite: ParsedQrInvite): Promise<string | null> => {
+    try {
+      const found =
+        invite.kind === 'uid'
+          ? await getPublicUser(invite.value)
+          : await lookupUserByUsername(invite.value);
+      if (!found) {
+        return 'No Campus Chat user matched that QR code or link.';
+      }
+      setQrHubOpen(false);
+      setScannedProfile(found);
+      playUiSound('pop', settings.soundsAndMotion);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not load that profile.';
     }
   };
 
@@ -590,8 +819,29 @@ function CampusChatApp() {
       return;
     }
     setModalError('');
-    const id = await createGroupChatDb(me, groupNameInput.trim(), []);
+    const chosen: DbUserPublic[] = [];
+    for (const selectedUid of selectedGroupMemberUids) {
+      const dirMatch = directory.find((u) => u.uid === selectedUid);
+      if (dirMatch) {
+        chosen.push(dirMatch);
+        continue;
+      }
+      const contactMatch = contacts.find((c) => c.contactUid === selectedUid);
+      if (contactMatch) {
+        chosen.push({
+          uid: contactMatch.contactUid,
+          name: contactMatch.name,
+          username: contactMatch.username,
+          usernameLower: contactMatch.username.toLowerCase(),
+          status: contactMatch.status,
+          avatarGlyph: contactMatch.initial,
+          themeColor: 'indigo',
+        });
+      }
+    }
+    const id = await createGroupChatDb(me, groupNameInput.trim(), chosen);
     setGroupNameInput('');
+    setSelectedGroupMemberUids(new Set());
     setNewChatOpen(false);
     setActiveChatId(id);
     setActiveScreen('chat');
@@ -617,7 +867,7 @@ function CampusChatApp() {
               size="icon"
               onClick={() => setActiveScreen('events')}
               aria-label="Events"
-              className="lg:hidden"
+              className="!h-9 !w-9 lg:hidden"
             >
               <Calendar className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
             </Button>
@@ -626,7 +876,7 @@ function CampusChatApp() {
               size="icon"
               onClick={() => setActiveScreen('alerts')}
               aria-label="Alerts"
-              className="relative lg:hidden"
+              className="relative !h-9 !w-9 lg:hidden"
             >
               <Bell className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
               {unreadAlerts > 0 && (
@@ -638,7 +888,7 @@ function CampusChatApp() {
               size="icon"
               onClick={toggleThemeQuick}
               aria-label={isDarkNow ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="lg:hidden"
+              className="!h-9 !w-9 lg:hidden"
             >
               {isDarkNow ? <Sun className="h-4 w-4" strokeWidth={1.85} /> : <Moon className="h-4 w-4" strokeWidth={1.85} />}
             </Button>
@@ -647,19 +897,29 @@ function CampusChatApp() {
               size="icon"
               onClick={() => setActiveScreen('settings')}
               aria-label="Settings"
-              className="lg:hidden"
+              className="!h-9 !w-9 lg:hidden"
             >
               <Settings className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => openQrHub('my-qr')}
+              aria-label="QR code and scanner"
+              className="!h-9 !w-9"
+            >
+              <QrCode className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
             </Button>
             <Button
               variant="primary"
               size="icon"
               onClick={() => {
                 setModalError('');
+                setSelectedGroupMemberUids(new Set());
                 setNewChatOpen(true);
               }}
               aria-label="New chat or group"
-              className="!rounded-full"
+              className="!h-9 !w-9 !rounded-full"
             >
               <MessageSquarePlus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
             </Button>
@@ -754,101 +1014,179 @@ function CampusChatApp() {
     </div>
   );
 
-  const renderContactsPanel = () => (
-    <div className="flex h-full flex-col">
-      <PageHeader
-        title="Contacts"
-        actions={
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setModalError('');
-              setAddFriendOpen(true);
-            }}
-            aria-label="Add friend"
-            leadingIcon={<UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
-          >
-            Add
-          </Button>
-        }
-      />
-
-      <div className="shrink-0 border-b border-[var(--separator)] p-3 sm:px-4">
-        <SearchField
-          compact
-          ariaLabel="Find by username"
-          placeholder="Search contacts or @handle..."
-          value={contactQuery}
-          onChange={setContactQuery}
-        />
-      </div>
-
-      <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3 sm:p-4">
-        {filteredContacts.length > 0 ? (
-          <ListSection title="Saved contacts">
-            {filteredContacts.map((c) => (
-              <button
-                key={c.contactUid}
-                type="button"
-                onClick={async () => {
-                  const peer = await getPublicUser(c.contactUid);
-                  if (peer) await handleStartDirectChat(peer);
-                }}
-                className="flex w-full shrink-0 items-center gap-3 px-3.5 py-2.5 text-start transition-colors hover:bg-[var(--fill-hover)] cursor-pointer"
+  const renderContactsPanel = () => {
+    const myInviteUrl = buildProfileInviteUrl(
+      typeof window !== 'undefined' ? window.location.origin : 'https://campuschat.app',
+      me.uid,
+      me.username
+    );
+    return (
+      <div className="flex h-full flex-col">
+        <PageHeader
+          title="Contacts"
+          actions={
+            <>
+              <Button
+                variant="secondary"
+                size="icon"
+                onClick={() => openQrHub('scan')}
+                aria-label="Scan QR code"
+                className="!h-9 !w-9"
               >
-                <Avatar glyph={c.initial} />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[14px] font-semibold text-[var(--label)]">
-                    {c.name}
-                  </span>
-                  <span className="truncate font-mono-tabular text-[12px] text-[var(--label-secondary)]">
-                    @{c.username}
-                  </span>
-                </div>
-                <span className="shrink-0 text-[12px] text-[var(--label-tertiary)]">{c.status}</span>
-              </button>
-            ))}
-          </ListSection>
-        ) : (
-          <div className="px-2 py-4 text-center text-[13.5px] text-[var(--label-secondary)]">
-            No contacts saved yet. Add someone by @username or browse the directory below.
-          </div>
-        )}
+                <QrCode className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => openAddFriendModal()}
+                aria-label="Add contact by username"
+                leadingIcon={<UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                Add
+              </Button>
+            </>
+          }
+        />
 
-        {directory.filter((u) => !contacts.some((c) => c.contactUid === u.uid)).length > 0 && (
-          <ListSection title="Campus directory">
-            {directory
-              .filter((u) => !contacts.some((c) => c.contactUid === u.uid))
-              .map((u) => (
+        <div className="shrink-0 border-b border-[var(--separator)] p-3 sm:px-4">
+          <SearchField
+            compact
+            ariaLabel="Search saved contacts"
+            placeholder="Search saved contacts..."
+            value={contactQuery}
+            onChange={setContactQuery}
+          />
+        </div>
+
+        <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 sm:p-4">
+          {/* Quick QR & WhatsApp / Telegram Invite Strip */}
+          <div className="content-inset-group flex flex-col gap-2.5 p-3">
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => openQrHub('my-qr')}
+                leadingIcon={<QrCode className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                My QR
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => openQrHub('scan')}
+                leadingIcon={<ScanLine className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                Scan QR
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <a
+                href={buildWhatsAppInviteUrl(myInviteUrl, me.name, undefined, undefined, myPhone || undefined)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex h-9 items-center justify-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-semibold text-white no-underline"
+                style={{ background: '#16a34a' }}
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">WhatsApp</span>
+              </a>
+              <a
+                href={buildTelegramInviteUrl(myInviteUrl, me.name, undefined, myPhone || undefined)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex h-9 items-center justify-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-semibold text-white no-underline"
+                style={{ background: '#0284c7' }}
+              >
+                <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">Telegram</span>
+              </a>
+            </div>
+          </div>
+
+          {filteredContacts.length > 0 ? (
+            <ListSection title="Saved contacts">
+              {filteredContacts.map((c) => (
                 <button
-                  key={u.uid}
+                  key={c.contactUid}
                   type="button"
                   onClick={async () => {
-                    await saveContact(me.uid, u);
-                    await handleStartDirectChat(u);
+                    const peer = await getPublicUser(c.contactUid);
+                    if (peer) {
+                      setScannedProfile(peer);
+                      playUiSound('pop', settings.soundsAndMotion);
+                    }
                   }}
                   className="flex w-full shrink-0 items-center gap-3 px-3.5 py-2.5 text-start transition-colors hover:bg-[var(--fill-hover)] cursor-pointer"
                 >
-                  <Avatar glyph={u.avatarGlyph} />
+                  <Avatar glyph={c.initial} />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-[14px] font-semibold text-[var(--label)]">
-                      {u.name}
+                      {c.name}
                     </span>
                     <span className="truncate font-mono-tabular text-[12px] text-[var(--label-secondary)]">
-                      @{u.username}
+                      @{c.username}{c.phone ? ` · ${c.phone}` : ''}
                     </span>
                   </div>
-                  <span className="shrink-0 text-[12.5px] font-semibold text-[var(--accent-text)]">
-                    Message
+                  <span className="shrink-0 text-[12px] font-medium text-[var(--accent-text)]">
+                    Open
                   </span>
                 </button>
               ))}
-          </ListSection>
-        )}
+            </ListSection>
+          ) : contactQuery.trim() ? (
+            <div className="content-inset-group flex flex-col items-center gap-2.5 px-3 py-4 text-center">
+              <div className="text-[13px] text-[var(--label-secondary)]">
+                No saved contact matches <span className="font-semibold text-[var(--label)]">&ldquo;{contactQuery.trim()}&rdquo;</span>.
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                leadingIcon={<UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+                onClick={() => openAddFriendModal(contactQuery.trim().replace(/^@+/, ''), true)}
+              >
+                Find @{contactQuery.trim().replace(/^@+/, '')} by username
+              </Button>
+            </div>
+          ) : (
+            <div className="px-2 py-3 text-center text-[13px] text-[var(--label-secondary)]">
+              No saved contacts yet. Tap Add to save someone by @username, scan a QR code, or invite friends.
+            </div>
+          )}
+
+          {directory.filter((u) => !contacts.some((c) => c.contactUid === u.uid)).length > 0 && (
+            <ListSection title="Campus directory">
+              {directory
+                .filter((u) => !contacts.some((c) => c.contactUid === u.uid))
+                .map((u) => (
+                  <button
+                    key={u.uid}
+                    type="button"
+                    onClick={() => {
+                      setScannedProfile(u);
+                      playUiSound('pop', settings.soundsAndMotion);
+                    }}
+                    className="flex w-full shrink-0 items-center gap-3 px-3.5 py-2.5 text-start transition-colors hover:bg-[var(--fill-hover)] cursor-pointer"
+                  >
+                    <Avatar glyph={u.avatarGlyph} />
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-[14px] font-semibold text-[var(--label)]">
+                        {u.name}
+                      </span>
+                      <span className="truncate font-mono-tabular text-[12px] text-[var(--label-secondary)]">
+                        @{u.username}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-[12.5px] font-semibold text-[var(--accent-text)]">
+                      Add
+                    </span>
+                  </button>
+                ))}
+            </ListSection>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderRoomsPanel = () => (
     <div className="flex h-full flex-col">
@@ -1094,6 +1432,8 @@ function CampusChatApp() {
         <LiveGroupInfo
           chat={activeChat}
           me={me}
+          savedContacts={contacts}
+          directory={directory}
           onBack={() => setActiveScreen('chat')}
           onLeftGroup={() => {
             setActiveChatId(null);
@@ -1154,18 +1494,9 @@ function CampusChatApp() {
       return (
         <ProfileScreen
           user={userProfileView}
-          onUpdateUser={async (patch) => {
-            setMe((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    ...patch,
-                    ...(patch.username ? { usernameLower: patch.username.toLowerCase() } : {}),
-                  }
-                : prev
-            );
-            await updatePublicProfileDb(me.uid, patch);
-          }}
+          uid={me.uid}
+          onOpenQrHub={openQrHub}
+          onUpdateUser={handleUpdateProfile}
         />
       );
     }
@@ -1228,14 +1559,18 @@ function CampusChatApp() {
         </div>
       )}
 
-      {/* Mobile Layout with safe-area space for floating dock */}
+      {/* Mobile & Tablet Layout with safe-area space for floating dock (auto-hidden when keyboard opens) */}
       <main
-        className={`relative flex min-h-0 flex-1 flex-col lg:hidden ${
-          isMobileSubView ? 'pb-0' : 'pb-[max(84px,calc(72px+env(safe-area-inset-bottom)))]'
+        className={`safe-px relative flex min-h-0 flex-1 flex-col overflow-x-hidden lg:hidden ${
+          isMobileSubView || keyboardOpen
+            ? 'pb-0'
+            : 'pb-[max(80px,calc(70px+env(safe-area-inset-bottom)))]'
         }`}
       >
-        <div className="min-h-0 flex-1">{renderDetailContent(false)}</div>
-        {!isMobileSubView && <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />}
+        <div className="min-h-0 flex-1 overflow-x-hidden">{renderDetailContent(false)}</div>
+        {!isMobileSubView && !keyboardOpen && (
+          <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
+        )}
       </main>
 
       {/* Desktop Full-Bleed Split-Pane Workspace */}
@@ -1277,10 +1612,9 @@ function CampusChatApp() {
             ? (
               <ProfileScreen
                 user={userProfileView}
-                onUpdateUser={async (patch) => {
-                  setMe((prev) => (prev ? { ...prev, ...patch } : prev));
-                  await updatePublicProfileDb(me.uid, patch);
-                }}
+                uid={me.uid}
+                onOpenQrHub={openQrHub}
+                onUpdateUser={handleUpdateProfile}
               />
             )
             : renderChatsPanel()}
@@ -1368,25 +1702,90 @@ function CampusChatApp() {
       <Dialog
         open={newChatOpen}
         title="New conversation"
-        description="Start a new group chat or message someone from the directory."
+        description="Create a group with saved contacts or start a direct chat."
         onClose={() => setNewChatOpen(false)}
       >
-        <form onSubmit={handleCreateGroupSubmit} className="flex items-end gap-2">
-          <div className="min-w-0 flex-1">
-            <TextField
-              label="Group name"
-              placeholder="e.g. Finals study group"
-              value={groupNameInput}
-              onChange={(e) => setGroupNameInput(e.target.value)}
-            />
+        <form onSubmit={handleCreateGroupSubmit} className="flex flex-col gap-3">
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <TextField
+                label="Group name"
+                placeholder="e.g. Finals study group"
+                value={groupNameInput}
+                onChange={(e) => setGroupNameInput(e.target.value)}
+              />
+            </div>
+            <Button type="submit" variant="primary" size="lg">
+              Create
+            </Button>
           </div>
-          <Button type="submit" variant="primary" size="lg">
-            Create
-          </Button>
+          {contacts.filter((c) => !c.blocked).length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium text-[var(--label-secondary)]">
+                Add saved contacts to group ({selectedGroupMemberUids.size} selected)
+              </span>
+              <div className="soft-scroll flex max-h-[140px] flex-wrap gap-1.5 overflow-y-auto">
+                {contacts
+                  .filter((c) => !c.blocked)
+                  .map((c) => {
+                    const selected = selectedGroupMemberUids.has(c.contactUid);
+                    return (
+                      <button
+                        key={c.contactUid}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          setSelectedGroupMemberUids((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(c.contactUid)) next.delete(c.contactUid);
+                            else next.add(c.contactUid);
+                            return next;
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px] font-semibold transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[var(--accent-text)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'border-[var(--separator)] bg-[var(--glass-bg)] text-[var(--label)] hover:bg-[var(--fill-hover)]'
+                        }`}
+                      >
+                        <Avatar glyph={c.initial} size="sm" />
+                        <span className="max-w-[120px] truncate">{c.name}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </form>
         {modalError && <Alert tone="danger">{modalError}</Alert>}
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            className="flex-1"
+            onClick={() => {
+              setNewChatOpen(false);
+              openQrHub('scan');
+            }}
+            leadingIcon={<ScanLine className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            Scan QR
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="flex-1"
+            onClick={() => {
+              setNewChatOpen(false);
+              openQrHub('invite');
+            }}
+            leadingIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            Invite friends
+          </Button>
+        </div>
         <div className="h-px bg-[var(--separator)]" />
-        <div className="soft-scroll flex max-h-[260px] flex-col gap-1 overflow-y-auto">
+        <div className="soft-scroll flex max-h-[220px] flex-col gap-1 overflow-y-auto">
           {directory.map((u) => (
             <button
               key={u.uid}
@@ -1410,7 +1809,7 @@ function CampusChatApp() {
           ))}
           {directory.length === 0 && (
             <div className="py-5 text-center text-[13px] text-[var(--label-secondary)]">
-              No other registered users yet. Create a group above to get started.
+              No other registered users yet. Invite friends or create a group above.
             </div>
           )}
         </div>
@@ -1419,27 +1818,113 @@ function CampusChatApp() {
       <Dialog
         open={addFriendOpen}
         title="Add contact"
-        description="Find a friend by their unique username handle."
+        description="Look up any person on Campus Chat by their unique @username and save them."
         onClose={() => setAddFriendOpen(false)}
       >
-        <form onSubmit={handleAddFriendSubmit} className="flex flex-col gap-4">
-          <TextField
-            id="friend-handle"
-            label="Username"
-            mono
-            required
-            placeholder="@username"
-            value={friendHandleInput}
-            onChange={(e) => setFriendHandleInput(e.target.value)}
-          />
+        <form onSubmit={handleAddFriendSubmit} className="flex flex-col gap-3.5">
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <TextField
+                id="friend-handle"
+                label="Username"
+                mono
+                required
+                placeholder="@username"
+                value={friendHandleInput}
+                onChange={(e) => {
+                  setFriendHandleInput(e.target.value);
+                  setFoundFriend(null);
+                  setFriendLookupDone(false);
+                  if (modalError) setModalError('');
+                }}
+              />
+            </div>
+            <Button
+              type="submit"
+              variant="secondary"
+              size="lg"
+              loading={friendLookupBusy}
+              leadingIcon={<Search className="h-4 w-4" aria-hidden="true" />}
+            >
+              Find
+            </Button>
+          </div>
+
+          {foundFriend && (
+            <div className="content-inset-group flex flex-col gap-3 p-3.5">
+              <div className="flex items-center gap-3">
+                <Avatar glyph={foundFriend.avatarGlyph} size="md" variant="solid" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-[15px] font-semibold text-[var(--label)]">
+                      {foundFriend.name}
+                    </span>
+                    {contacts.some((c) => c.contactUid === foundFriend.uid) && (
+                      <Badge tone="accent">Saved</Badge>
+                    )}
+                  </div>
+                  <div className="truncate font-mono-tabular text-[12.5px] text-[var(--label-secondary)]">
+                    @{foundFriend.username} · {foundFriend.status || 'Online'}
+                  </div>
+                </div>
+              </div>
+              <TextField
+                id="friend-phone-note"
+                label="Phone number (optional)"
+                type="tel"
+                mono
+                placeholder="+91 98765 43210"
+                value={friendPhoneInput}
+                onChange={(e) => setFriendPhoneInput(e.target.value)}
+              />
+            </div>
+          )}
+
+          {friendLookupDone && !foundFriend && !modalError && (
+            <div className="content-inset-group flex flex-col gap-2.5 p-3.5 text-center">
+              <p className="m-0 text-[13px] text-[var(--label-secondary)]">
+                No account matched <span className="font-mono-tabular font-semibold text-[var(--label)]">@{friendHandleInput.trim().replace(/^@+/, '')}</span> yet. Invite them to join Campus Chat!
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                fullWidth
+                leadingIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+                onClick={() => {
+                  setAddFriendOpen(false);
+                  openQrHub('invite');
+                }}
+              >
+                Invite via WhatsApp / Telegram
+              </Button>
+            </div>
+          )}
+
           {modalError && <Alert tone="danger">{modalError}</Alert>}
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setAddFriendOpen(false)}>
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setAddFriendOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary">
-              Add contact
-            </Button>
+            {foundFriend && (
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => handleSaveFoundFriend(false)}
+                >
+                  Save contact
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => handleSaveFoundFriend(true)}
+                >
+                  Save & message
+                </Button>
+              </>
+            )}
           </div>
         </form>
       </Dialog>
@@ -1552,6 +2037,43 @@ function CampusChatApp() {
           </div>
         </form>
       </Dialog>
+
+      <QrContactsHub
+        open={qrHubOpen}
+        initialTab={qrHubTab}
+        me={me}
+        myPhone={myPhone}
+        onSaveMyPhone={async (normalizedPhone) => {
+          await updatePrivateSettingsDb(me.uid, { phone: normalizedPhone });
+          setMyPhone(normalizedPhone);
+        }}
+        onClose={() => setQrHubOpen(false)}
+        onResolvedInvite={handleResolveQrInvite}
+      />
+
+      <ScannedProfileDialog
+        open={Boolean(scannedProfile)}
+        target={scannedProfile}
+        meUid={me.uid}
+        isSaved={Boolean(scannedProfile && contacts.some((c) => c.contactUid === scannedProfile.uid))}
+        groups={chats}
+        onClose={() => setScannedProfile(null)}
+        onSaveContact={async (user) => {
+          await saveContact(me.uid, user);
+          playUiSound('tap', settings.soundsAndMotion);
+        }}
+        onRemoveContact={async (contactUid) => {
+          await deleteContactDb(me.uid, contactUid);
+          playUiSound('tap', settings.soundsAndMotion);
+        }}
+        onMessageUser={handleStartDirectChat}
+        onAddToGroup={async (chat, user) => {
+          await addMembersToGroupDb(chat.id, [
+            { uid: user.uid, name: user.name, initial: user.avatarGlyph },
+          ]);
+          playUiSound('tap', settings.soundsAndMotion);
+        }}
+      />
     </div>
   );
 }

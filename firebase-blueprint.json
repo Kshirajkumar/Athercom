@@ -34,6 +34,8 @@
         "pushEnabled": { "type": "boolean" },
         "soundsAndMotion": { "type": "boolean" },
         "ambientLighting": { "type": "boolean" },
+        "phone": { "type": "string", "maxLength": 24 },
+        "usernameChosen": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "theme", "updatedAt"]
@@ -59,6 +61,7 @@
         "username": { "type": "string", "minLength": 3, "maxLength": 20 },
         "initial": { "type": "string", "minLength": 1, "maxLength": 2 },
         "status": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 24 },
         "blocked": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },

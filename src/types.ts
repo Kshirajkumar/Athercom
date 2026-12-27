@@ -76,6 +76,7 @@ export interface Contact {
   initial: string;
   username: string;
   status: string;
+  phone?: string;
   blocked?: boolean;
 }
 
@@ -137,6 +138,7 @@ export interface UserProfile {
   status: string;
   avatarGlyph: string;
   themeColor: ThemeColorId;
+  phone?: string;
 }
 
 export interface AppSettings {

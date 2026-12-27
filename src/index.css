@@ -182,15 +182,39 @@
 html,
 body,
 #root {
-  height: 100%;
+  height: var(--app-height, 100dvh);
+  min-height: 0;
+  width: 100%;
   margin: 0;
+  overflow-x: hidden;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
   font-family: var(--font-sans);
-  font-size: 16px;
+  font-size: clamp(14.5px, 0.2vw + 14px, 16px);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   color: var(--label);
   background-color: var(--mood-bg);
+}
+
+/* Native edge-to-edge safe-area utility classes */
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-px {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .font-mono-tabular {

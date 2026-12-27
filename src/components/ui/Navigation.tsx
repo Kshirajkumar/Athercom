@@ -76,7 +76,7 @@ export function SegmentedControl<T extends string>({
               aria-selected={active}
               onClick={() => onChange(opt.value)}
               onKeyDown={(e) => handleKeyDown(e, idx)}
-              className={`relative z-10 ${compact ? 'h-8 text-[12.5px]' : 'h-9 text-[13px]'} rounded-[9px] px-2 font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+              className={`relative z-10 min-w-0 truncate ${compact ? 'h-8 text-[clamp(11px,2.9vw,12.5px)] px-1 sm:px-2' : 'h-9 text-[clamp(11.5px,3vw,13px)] px-1.5 sm:px-2'} rounded-[9px] font-medium transition-colors duration-200 cursor-pointer ${
                 active
                   ? 'font-semibold text-[var(--label)]'
                   : 'text-[var(--label-secondary)] hover:text-[var(--label)]'
@@ -177,23 +177,23 @@ export function PageHeader({
   leading,
 }: PageHeaderProps) {
   return (
-    <header className="glass-bar flex h-16 shrink-0 items-center justify-between gap-3 border-b px-4 sm:px-5">
-      <div className="flex min-w-0 items-center gap-2.5">
+    <header className="glass-bar flex min-h-14 shrink-0 items-center justify-between gap-2 border-b px-3 pt-[env(safe-area-inset-top)] sm:min-h-16 sm:gap-3 sm:px-5">
+      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
         {onBack && (
           <button
             type="button"
             onClick={onBack}
             aria-label={backLabel}
-            className={`btn-plain -ms-2 grid h-10 w-10 shrink-0 place-items-center rounded-full cursor-pointer ${
+            className={`btn-plain -ms-1.5 grid h-9 w-9 shrink-0 place-items-center rounded-full cursor-pointer sm:-ms-2 sm:h-10 sm:w-10 ${
               hideBackOnDesktop ? 'lg:hidden' : ''
             }`}
           >
             <ChevronLeft className="h-5 w-5 rtl:rotate-180" aria-hidden="true" />
           </button>
         )}
-        {leading}
-        <div className="min-w-0">
-          <h2 className="m-0 truncate text-[17px] leading-tight font-bold tracking-[-0.02em] text-[var(--label)]">
+        {leading && <div className="shrink-0">{leading}</div>}
+        <div className="min-w-0 flex-1">
+          <h2 className="m-0 truncate text-[clamp(15.5px,3.8vw,17px)] leading-tight font-bold tracking-[-0.02em] text-[var(--label)]">
             {title}
           </h2>
           {subtitle && (
@@ -203,7 +203,7 @@ export function PageHeader({
           )}
         </div>
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+      {actions && <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">{actions}</div>}
     </header>
   );
 }

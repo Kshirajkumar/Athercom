@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ChevronRight, LogOut, Trash2 } from 'lucide-react';
+import { ChevronRight, LogOut, QrCode, ScanLine, Share2, Trash2 } from 'lucide-react';
 import { STATUS_OPTIONS, THEME_PRESETS } from '../data/seed';
 import type {
   AppSettings,
@@ -11,6 +11,8 @@ import type {
 import { MOOD_PRESETS, type MoodId } from '../utils/liquid';
 import { validateUsername } from '../utils/logic';
 import { DetailPageLayout } from './layout/PageShell';
+import { PWAInstallButton } from './PWAInstallButton';
+import { PersonalQrPreview, type QrHubTab } from './QrContactsHub';
 import {
   Alert,
   Avatar,
@@ -25,19 +27,22 @@ import {
 
 interface ProfileScreenProps {
   user: UserProfile;
+  uid?: string;
   onUpdateUser: (patch: Partial<UserProfile>) => void;
+  onOpenQrHub?: (tab: QrHubTab) => void;
 }
 
 const AVATAR_GLYPHS = ['N', 'A', 'K', 'M', 'S', '✦'];
 
-export function ProfileScreen({ user, onUpdateUser }: ProfileScreenProps) {
+export function ProfileScreen({ user, uid, onUpdateUser, onOpenQrHub }: ProfileScreenProps) {
   const [editOpen, setEditOpen] = useState(false);
   const [nameInput, setNameInput] = useState(user.name);
   const [handleInput, setHandleInput] = useState(user.username);
   const [modeInput, setModeInput] = useState(user.mode);
+  const [phoneInput, setPhoneInput] = useState(user.phone || '');
   const [error, setError] = useState('');
 
-  const handleSaveProfile = (e: FormEvent) => {
+  const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
     if (nameInput.trim().length < 2) {
       setError('Display name must be at least 2 characters.');
@@ -48,13 +53,18 @@ export function ProfileScreen({ user, onUpdateUser }: ProfileScreenProps) {
       setError(handleCheck.error ?? 'Invalid username.');
       return;
     }
-    onUpdateUser({
-      name: nameInput.trim(),
-      username: handleCheck.clean,
-      mode: modeInput.trim() || 'Active',
-    });
-    setError('');
-    setEditOpen(false);
+    try {
+      await onUpdateUser({
+        name: nameInput.trim(),
+        username: handleCheck.clean,
+        mode: modeInput.trim() || 'Active',
+        phone: phoneInput.trim(),
+      });
+      setError('');
+      setEditOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update profile.');
+    }
   };
 
   return (
@@ -65,18 +75,19 @@ export function ProfileScreen({ user, onUpdateUser }: ProfileScreenProps) {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => {
-              setNameInput(user.name);
-              setHandleInput(user.username);
-              setModeInput(user.mode);
-              setError('');
-              setEditOpen(true);
-            }}
-          >
-            Edit
-          </Button>
-        }
-      />
+              onClick={() => {
+                setNameInput(user.name);
+                setHandleInput(user.username);
+                setModeInput(user.mode);
+                setPhoneInput(user.phone || '');
+                setError('');
+                setEditOpen(true);
+              }}
+            >
+              Edit
+            </Button>
+          }
+        />
 
       <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-5">
         {/* Identity header */}
@@ -89,8 +100,54 @@ export function ProfileScreen({ user, onUpdateUser }: ProfileScreenProps) {
             <div className="truncate font-mono-tabular text-[12.5px] text-[var(--label-secondary)]">
               @{user.username} · {user.mode}
             </div>
+            {user.phone && (
+              <div className="mt-0.5 truncate font-mono-tabular text-[11.5px] text-[var(--accent-text)]">
+                {user.phone} (private)
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Personal Unique QR Code Card */}
+        {uid && onOpenQrHub && (
+          <section className="content-inset-group flex flex-col items-center gap-3 p-4 text-center">
+            <PersonalQrPreview uid={uid} username={user.username} size={136} />
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-[var(--label)]">
+                Your personal QR code
+              </div>
+              <p className="m-0 mt-0.5 text-[12.5px] text-[var(--label-secondary)]">
+                Let friends scan to save your contact or message you directly.
+              </p>
+            </div>
+            <div className="grid w-full grid-cols-3 gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenQrHub('my-qr')}
+                leadingIcon={<QrCode className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                QR
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => onOpenQrHub('scan')}
+                leadingIcon={<ScanLine className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                Scan
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenQrHub('invite')}
+                leadingIcon={<Share2 className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                Invite
+              </Button>
+            </div>
+          </section>
+        )}
 
         {/* Status selector */}
         <section className="flex flex-col gap-2">
@@ -202,6 +259,15 @@ export function ProfileScreen({ user, onUpdateUser }: ProfileScreenProps) {
             placeholder="e.g. Exam week"
             value={modeInput}
             onChange={(e) => setModeInput(e.target.value)}
+          />
+          <TextField
+            id="prof-phone"
+            label="Your phone number (optional, private)"
+            type="tel"
+            mono
+            placeholder="+91 98765 43210"
+            value={phoneInput}
+            onChange={(e) => setPhoneInput(e.target.value)}
           />
           {error && <Alert tone="danger">{error}</Alert>}
           <div className="flex justify-end gap-2 pt-1">
@@ -315,6 +381,10 @@ export function SettingsScreen({
             </div>
           </div>
         )}
+
+        <div className="px-4 py-3 empty:hidden">
+          <PWAInstallButton fullWidth />
+        </div>
       </ListSection>
 
       {/* Privacy & Messaging */}
