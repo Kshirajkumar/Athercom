@@ -47,7 +47,7 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
       </div>
       <nav
         aria-label="Main navigation"
-        className="glass-floating fixed start-[max(10px,env(safe-area-inset-left))] end-[max(10px,env(safe-area-inset-right))] bottom-[max(10px,env(safe-area-inset-bottom))] z-30 mx-auto h-[62px] max-w-[440px] rounded-full p-1 lg:hidden"
+        className="glass-floating absolute start-[max(10px,env(safe-area-inset-left))] end-[max(10px,env(safe-area-inset-right))] bottom-[max(10px,env(safe-area-inset-bottom))] z-30 mx-auto h-[62px] max-w-[440px] rounded-full p-1 lg:hidden"
       >
         <div className="relative grid h-full w-full grid-cols-5">
         {/* Sliding Liquid Glass active lens */}
