@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Bell,
   FileText,
@@ -58,7 +58,7 @@ import {
   SecurityVerificationPopup,
 } from './ChatPopupCards';
 import { Alert, Avatar, Button, EmptyState, PageHeader } from './ui';
-import { TruthOrDareGame } from './TruthOrDareGame';
+const TruthOrDareGame = lazy(() => import('./TruthOrDareGame').then((module) => ({ default: module.TruthOrDareGame })));
 
 const CUSTOM_EMOJIS = ['🙂', '🔥', '🎉', '👏', '❤️', '✨', '🚀', '📚', '🎮', '☕', '😂', '👍'];
 
@@ -466,13 +466,15 @@ export function LiveConversation({
 
   if (truthOrDareOpen) {
     return (
-      <TruthOrDareGame
-        chat={chat}
-        me={me}
-        members={members}
-        peerPublicKeyJwk={peerPublicKeyJwk}
-        onClose={() => setTruthOrDareOpen(false)}
-      />
+      <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-[var(--label-secondary)]">Opening Truth or Dare…</div>}>
+        <TruthOrDareGame
+          chat={chat}
+          me={me}
+          members={members}
+          peerPublicKeyJwk={peerPublicKeyJwk}
+          onClose={() => setTruthOrDareOpen(false)}
+        />
+      </Suspense>
     );
   }
 
