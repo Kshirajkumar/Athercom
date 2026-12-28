@@ -369,6 +369,10 @@ END $$;
 `;
 
 export async function ensureNeonSchema(): Promise<void> {
+  // Production schema changes are deployed through reviewed, versioned migrations.
+  // Never run bootstrap DDL / ALTER TABLE / policy replacement from request handlers:
+  // serverless instances can execute this concurrently and deadlock each other.
+  if (process.env.NODE_ENV === 'production') return;
   if (!isDatabaseConfigured()) {
     throw new Error(
       'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.'
