@@ -866,7 +866,7 @@ function CampusChatApp() {
     playUiSound('tap', settings.soundsAndMotion);
   };
 
-  const handleStartGameInvite = async (chat: DbChat, gameType: 'tictactoe' | 'connect4') => {
+  const handleStartGameInvite = async (chat: DbChat, gameType: 'tictactoe' | 'connect4' | 'highcard') => {
     const initialBoard =
       gameType === 'tictactoe'
         ? '-,-,-,-,-,-,-,-,-'
@@ -880,8 +880,10 @@ function CampusChatApp() {
       inviteGameId: gameId,
       inviteGameType: gameType,
     });
-    setLiveGameSessionId(gameId);
-    setActiveScreen('games');
+    if (gameType !== 'highcard') {
+      setLiveGameSessionId(gameId);
+      setActiveScreen('games');
+    }
   };
 
   const handleUpdateProfile = async (patch: Partial<UserProfile>) => {
