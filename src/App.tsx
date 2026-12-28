@@ -1398,7 +1398,9 @@ function CampusChatApp() {
         />
       }
     >
-      {events.length === 0 ? (
+      {!collectionsLoaded.events ? (
+        <ListLoadingSkeleton rows={4} />
+      ) : events.length === 0 ? (
         <EmptyState
           icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
           title="No events scheduled"
@@ -1469,7 +1471,9 @@ function CampusChatApp() {
         />
       }
     >
-      {alerts.length === 0 ? (
+      {!collectionsLoaded.alerts ? (
+        <ListLoadingSkeleton rows={4} />
+      ) : alerts.length === 0 ? (
         <EmptyState
           icon={<Bell className="h-5 w-5" aria-hidden="true" />}
           title="All caught up"
