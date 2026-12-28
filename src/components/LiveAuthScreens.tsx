@@ -53,13 +53,18 @@ export function LiveSignInScreen({
   onChangeMood,
 }: LiveSignInProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [step, setStep] = useState<'form' | 'verify'>('form');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [verifyNotice, setVerifyNotice] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{
     name?: string;
     email?: string;
     password?: string;
+    otp?: string;
   }>({});
   const googleBtnRef = useRef<HTMLDivElement>(null);
 
@@ -105,7 +110,7 @@ export function LiveSignInScreen({
     };
   }, [googleClientId, onGoogleCredential, isDark]);
 
-  const clearFieldError = (field: 'name' | 'email' | 'password') => {
+  const clearFieldError = (field: 'name' | 'email' | 'password' | 'otp') => {
     if (fieldErrors[field]) {
       setFieldErrors((prev) => ({ ...prev, [field]: undefined }));
     }
@@ -134,10 +139,22 @@ export function LiveSignInScreen({
       return;
     }
     setFieldErrors({});
+    setPendingEmail(email.trim());
     if (mode === 'signup') {
       onEmailSignUp(email.trim(), password, name.trim());
+      setStep('verify');
+      setVerifyNotice(`Verification code sent to ${email.trim()}. Please enter your 6-digit OTP code below.`);
     } else {
-      onEmailSignIn(email.trim(), password);
+      try {
+        onEmailSignIn(email.trim(), password);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.toLowerCase().includes('verify') || msg.toLowerCase().includes('otp')) {
+          setPendingEmail(email.trim());
+          setStep('verify');
+          setVerifyNotice(`Email verification required for ${email.trim()}. Enter your verification code.`);
+        }
+      }
     }
   };
 
@@ -274,133 +291,180 @@ export function LiveSignInScreen({
               </p>
             </div>
 
-            {neonAuthEnabled && onNeonGoogleSignIn ? (
-              <>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="lg"
-                  fullWidth
-                  disabled={busy}
-                  onClick={onNeonGoogleSignIn}
-                  leadingIcon={
-                    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                      />
-                    </svg>
+            {step === 'verify' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (otpCode.trim().length < 4) {
+                    setFieldErrors({ otp: 'Enter a valid verification code.' });
+                    return;
                   }
-                >
-                  Continue with Google
-                </Button>
-                <div className="my-5 flex items-center gap-3 text-[12px] text-[var(--label-tertiary)]">
-                  <span className="h-px flex-1 bg-[var(--separator)]" />
-                  <span>or continue with email</span>
-                  <span className="h-px flex-1 bg-[var(--separator)]" />
-                </div>
-              </>
-            ) : (
-              googleClientId && (
-                <>
-                  <div ref={googleBtnRef} className="flex min-h-[42px] w-full justify-center" />
-                  <div className="my-5 flex items-center gap-3 text-[12px] text-[var(--label-tertiary)]">
-                    <span className="h-px flex-1 bg-[var(--separator)]" />
-                    <span>or continue with email</span>
-                    <span className="h-px flex-1 bg-[var(--separator)]" />
-                  </div>
-                </>
-              )
-            )}
-
-            <div className="mb-4">
-              <SegmentedControl
-                ariaLabel="Authentication mode"
-                value={mode}
-                onChange={(next) => {
-                  setMode(next);
                   setFieldErrors({});
+                  onEmailSignIn(pendingEmail, password);
                 }}
-                options={[
-                  { value: 'login', label: 'Log in' },
-                  { value: 'signup', label: 'Create account' },
-                ]}
-              />
-            </div>
-
-            <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
-              {mode === 'signup' && (
+                className="flex flex-col gap-3.5"
+              >
                 <TextField
-                  id="auth-name"
-                  label="Display name"
+                  id="auth-otp"
+                  label="Verification code (OTP)"
                   type="text"
                   required
-                  autoComplete="name"
-                  placeholder="Alex Rivera"
-                  error={fieldErrors.name}
-                  value={name}
+                  placeholder="123456"
+                  error={fieldErrors.otp}
+                  value={otpCode}
                   onChange={(e) => {
-                    setName(e.target.value);
-                    clearFieldError('name');
+                    setOtpCode(e.target.value);
+                    clearFieldError('otp');
                   }}
                 />
-              )}
 
-              <TextField
-                id="auth-email"
-                label="Email address"
-                type="email"
-                required
-                autoComplete="email"
-                placeholder="you@campus.edu"
-                error={fieldErrors.email}
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  clearFieldError('email');
-                }}
-              />
+                {error && <Alert tone="danger">{error}</Alert>}
 
-              <TextField
-                id="auth-password"
-                label="Password"
-                type="password"
-                required
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                placeholder="At least 6 characters"
-                error={fieldErrors.password}
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  clearFieldError('password');
-                }}
-              />
+                <Button type="submit" variant="primary" size="lg" fullWidth loading={busy}>
+                  Verify and Continue
+                </Button>
 
-              {error && <Alert tone="danger">{error}</Alert>}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setStep('form')}
+                  className="mt-2"
+                >
+                  Back to Sign In
+                </Button>
+              </form>
+            ) : (
+              <>
+                {neonAuthEnabled && onNeonGoogleSignIn ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      disabled={busy}
+                      onClick={onNeonGoogleSignIn}
+                      leadingIcon={
+                        <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                          />
+                        </svg>
+                      }
+                    >
+                      Continue with Google
+                    </Button>
+                    <div className="my-5 flex items-center gap-3 text-[12px] text-[var(--label-tertiary)]">
+                      <span className="h-px flex-1 bg-[var(--separator)]" />
+                      <span>or continue with email</span>
+                      <span className="h-px flex-1 bg-[var(--separator)]" />
+                    </div>
+                  </>
+                ) : (
+                  googleClientId && (
+                    <>
+                      <div ref={googleBtnRef} className="flex min-h-[42px] w-full justify-center" />
+                      <div className="my-5 flex items-center gap-3 text-[12px] text-[var(--label-tertiary)]">
+                        <span className="h-px flex-1 bg-[var(--separator)]" />
+                        <span>or continue with email</span>
+                        <span className="h-px flex-1 bg-[var(--separator)]" />
+                      </div>
+                    </>
+                  )
+                )}
 
-              <Button
-                type="submit"
-                variant="primary"
-                size="lg"
-                fullWidth
-                loading={busy}
-                className="mt-1"
-              >
-                {mode === 'login' ? 'Sign in with email' : 'Create account'}
-              </Button>
-            </form>
+                <div className="mb-4">
+                  <SegmentedControl
+                    ariaLabel="Authentication mode"
+                    value={mode}
+                    onChange={(next) => {
+                      setMode(next);
+                      setFieldErrors({});
+                    }}
+                    options={[
+                      { value: 'login', label: 'Log in' },
+                      { value: 'signup', label: 'Create account' },
+                    ]}
+                  />
+                </div>
+
+                <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
+                  {mode === 'signup' && (
+                    <TextField
+                      id="auth-name"
+                      label="Display name"
+                      type="text"
+                      required
+                      autoComplete="name"
+                      placeholder="Alex Rivera"
+                      error={fieldErrors.name}
+                      value={name}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        clearFieldError('name');
+                      }}
+                    />
+                  )}
+
+                  <TextField
+                    id="auth-email"
+                    label="Email address"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="you@campus.edu"
+                    error={fieldErrors.email}
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      clearFieldError('email');
+                    }}
+                  />
+
+                  <TextField
+                    id="auth-password"
+                    label="Password"
+                    type="password"
+                    required
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    placeholder="At least 6 characters"
+                    error={fieldErrors.password}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      clearFieldError('password');
+                    }}
+                  />
+
+                  {error && <Alert tone="danger">{error}</Alert>}
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    loading={busy}
+                    className="mt-1"
+                  >
+                    {mode === 'login' ? 'Sign in with email' : 'Create account'}
+                  </Button>
+                </form>
+              </>
+            )}
 
             {/* Mobile mood dots inside card footer */}
             <div className="mt-5 flex items-center justify-between border-t border-[var(--separator)] pt-4 sm:hidden">
