@@ -27,10 +27,14 @@ import {
   softDeleteMessageDb,
   subscribeToChatMembers,
   subscribeToMessages,
+  subscribeToGames,
+  joinMultiplayerGameDb,
+  drawHighCardDb,
   togglePinMessageDb,
   type DbChat,
   type DbChatMember,
   type DbMessage,
+  type DbGameSession,
   type DbUserPublic,
 } from '../services/api';
 import {
@@ -71,7 +75,7 @@ interface LiveConversationProps {
   onBack: () => void;
   onOpenGroupInfo: () => void;
   onOpenSearch: () => void;
-  onStartGameInvite: (chat: DbChat, gameType: 'tictactoe' | 'connect4') => Promise<void>;
+  onStartGameInvite: (chat: DbChat, gameType: 'tictactoe' | 'connect4' | 'highcard') => Promise<void>;
   onOpenGameSession: (gameId: string, gameType: GameId) => void;
   showBackButton?: boolean;
 }
