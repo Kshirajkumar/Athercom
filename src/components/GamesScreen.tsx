@@ -14,7 +14,8 @@ function ArcadeSettings({open,onClose,sound,setSound,motion,setMotion,theme,setT
 
 function Dice({value,rolling=false,motion=true}:{value:number|null;rolling?:boolean;motion?:boolean}) { return <div className={'arcade-die grid h-14 w-14 shrink-0 place-items-center rounded-2xl border border-[var(--separator)] bg-[var(--background-elevated)] text-4xl shadow-sm '+(rolling&&motion?'arcade-die-roll':'')}>{value ? ['⚀','⚁','⚂','⚃','⚄','⚅'][value-1] : '·'}</div>; }
 
-function Ludo({back}:{back:()=>void}) {\n const [settingsOpen,setSettingsOpen]=useState(false),[sound,setSound]=useState(true),[motion,setMotion]=useState(true),[theme,setTheme]=useState('classic');
+function Ludo({back}:{back:()=>void}) {
+ const [settingsOpen,setSettingsOpen]=useState(false),[sound,setSound]=useState(true),[motion,setMotion]=useState(true),[theme,setTheme]=useState('classic');
  const [count,setCount]=useState(2),[pos,setPos]=useState<number[][]>([[-1,-1,-1,-1],[-1,-1,-1,-1]]),[turn,setTurn]=useState(0),[die,setDie]=useState<number|null>(null),[rolling,setRolling]=useState(false),[winner,setWinner]=useState<number|null>(null),[notice,setNotice]=useState('Roll a six to release a token.');
  const reset=(n=count)=>{setCount(n);setPos(Array.from({length:n},()=>[-1,-1,-1,-1]));setTurn(0);setDie(null);setWinner(null);setNotice('Roll a six to release a token.');};
  const roll=()=>{if(rolling||winner!==null||die!==null)return;setRolling(true);window.setTimeout(()=>{const d=Math.floor(Math.random()*6)+1;setDie(d);setRolling(false);const valid=pos[turn].some(p=>p===-1?d===6:p+d<=57);setNotice(valid?names[turn]+' rolled '+d+'. Choose a token.':'No legal move. Turn passed.');if(!valid){setDie(null);setTurn((turn+1)%count);}},motion?620:220);};
@@ -27,7 +28,8 @@ function Ludo({back}:{back:()=>void}) {\n const [settingsOpen,setSettingsOpen]=u
  <p className="max-w-[560px] text-[11px] text-[var(--label-tertiary)]">A six releases a token and grants another roll. Reach square 57 with an exact roll. This is a local pass-and-play version.</p><ArcadeSettings open={settingsOpen} onClose={()=>setSettingsOpen(false)} sound={sound} setSound={setSound} motion={motion} setMotion={setMotion} theme={theme} setTheme={setTheme}/></div></div>;
 }
 
-function Snakes({back}:{back:()=>void}) {\n const [settingsOpen,setSettingsOpen]=useState(false),[sound,setSound]=useState(true),[motion,setMotion]=useState(true),[theme,setTheme]=useState('classic');
+function Snakes({back}:{back:()=>void}) {
+ const [settingsOpen,setSettingsOpen]=useState(false),[sound,setSound]=useState(true),[motion,setMotion]=useState(true),[theme,setTheme]=useState('classic');
  const [count,setCount]=useState(2),[pos,setPos]=useState<number[]>([0,0]),[turn,setTurn]=useState(0),[die,setDie]=useState<number|null>(null),[rolling,setRolling]=useState(false),[winner,setWinner]=useState<number|null>(null),[notice,setNotice]=useState('Roll the dice to begin.');
  const reset=(n=count)=>{setCount(n);setPos(Array(n).fill(0));setTurn(0);setDie(null);setWinner(null);setNotice('Roll the dice to begin.');};
  const roll=()=>{if(rolling||winner!==null)return;setRolling(true);window.setTimeout(()=>{const d=Math.floor(Math.random()*6)+1;setDie(d);setRolling(false);const raw=pos[turn]+d;if(raw>100){setNotice('Exact roll required.');setTurn((turn+1)%count);return;}const next=ladders[raw]||snakes[raw]||raw;const copy=pos.slice();copy[turn]=next;setPos(copy);setNotice(ladders[raw]?'Ladder! '+raw+' → '+next:snakes[raw]?'Snake! '+raw+' → '+next:names[turn]+' reached '+next+'.');if(next===100)setWinner(turn);else setTurn((turn+1)%count);},motion?620:220);};
@@ -37,7 +39,8 @@ function Snakes({back}:{back:()=>void}) {\n const [settingsOpen,setSettingsOpen]
  <div className="flex w-full max-w-[540px] items-center gap-3 rounded-2xl border border-[var(--separator)] bg-[var(--background-secondary)] p-3"><Dice value={die} rolling={rolling} motion={motion}/><div className="min-w-0 flex-1"><div className="text-sm font-bold text-[var(--label)]">{names[turn]} to play</div><div className="text-[11px] text-[var(--label-secondary)]">{rolling?'Rolling…':notice}</div></div><Button disabled={rolling||winner!==null} onClick={roll}>Roll dice</Button></div><div className="text-[11px] text-[var(--label-tertiary)]">🪜 Ladders move you up · 🐍 Snakes slide you down · Exact roll to finish</div><ArcadeSettings open={settingsOpen} onClose={()=>setSettingsOpen(false)} sound={sound} setSound={setSound} motion={motion} setMotion={setMotion} theme={theme} setTheme={setTheme}/></div></div>;
 }
 
-function TruthDare({back}:{back:()=>void}) {\n const [settingsOpen,setSettingsOpen]=useState(false),[sound,setSound]=useState(true),[motion,setMotion]=useState(true),[theme,setTheme]=useState('classic');
+function TruthDare({back}:{back:()=>void}) {
+ const [settingsOpen,setSettingsOpen]=useState(false),[sound,setSound]=useState(true),[motion,setMotion]=useState(true),[theme,setTheme]=useState('classic');
  const truth=['What is one thing you have never told this group?','Who was your first crush?','What goal are you nervous to pursue?','What is your funniest misunderstanding?','What habit would you like to change?'];
  const dare=['Do your best movie-trailer voice for two turns.','Make up a ten-second victory dance.','Describe your day in exactly five words.','Give everyone a genuine compliment.','Sing the chorus of a song you know.'];
  const [mode,setMode]=useState<'truth'|'dare'>('truth'),[index,setIndex]=useState(0),[show,setShow]=useState(false);const list=mode==='truth'?truth:dare;
