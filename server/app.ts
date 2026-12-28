@@ -2430,6 +2430,10 @@ export function createApiApp() {
       res.status(201).json({ id });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
+      if (err && typeof err === 'object' && 'code' in err && err.code === '23505') {
+        res.status(409).json({ error: 'A Truth or Dare game is already active in this chat.' });
+        return;
+      }
       console.error('Truth or Dare start failed:', err);
       res.status(500).json({ error: 'Could not start the game.' });
     } finally {
