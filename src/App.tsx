@@ -40,6 +40,8 @@ import {
   signInWithGoogleCredential,
   signOutSession,
   signUpEmailPass,
+  verifyEmailOtpPass,
+  resendEmailVerification,
   startNeonGoogleSignIn,
   subscribeToAlerts,
   subscribeToChats,
@@ -579,6 +581,7 @@ function CampusChatApp() {
               await handleAuthComplete(res);
             } catch (err) {
               setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
+              throw err;
             } finally {
               setAuthBusy(false);
             }
@@ -588,9 +591,35 @@ function CampusChatApp() {
             setAuthError('');
             try {
               const res = await signUpEmailPass(email, password, displayName);
-              await handleAuthComplete(res);
+              if (res) await handleAuthComplete(res);
             } catch (err) {
               setAuthError(err instanceof Error ? err.message : 'Account creation failed.');
+              throw err;
+            } finally {
+              setAuthBusy(false);
+            }
+          }}
+          onEmailVerify={async (email, otp, password) => {
+            setAuthBusy(true);
+            setAuthError('');
+            try {
+              const res = await verifyEmailOtpPass(email, otp, password);
+              await handleAuthComplete(res);
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Email verification failed.');
+              throw err;
+            } finally {
+              setAuthBusy(false);
+            }
+          }}
+          onEmailResend={async (email) => {
+            setAuthBusy(true);
+            setAuthError('');
+            try {
+              await resendEmailVerification(email);
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Could not resend verification code.');
+              throw err;
             } finally {
               setAuthBusy(false);
             }
