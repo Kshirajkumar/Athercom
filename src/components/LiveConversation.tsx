@@ -252,7 +252,7 @@ export function LiveConversation({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chat.id, messages.length]);
+  }, [chat.id, messages.length, pendingMessages.length]);
 
   const handleLoadAttachment = async (msg: DbMessage) => {
     if (!msg.attachmentId || attachments[msg.attachmentId]) return;
@@ -299,7 +299,7 @@ export function LiveConversation({
       playUiSound('send', soundEnabled);
       window.setTimeout(() => {
         setPendingMessages((items) => items.filter((item) => item.id !== pending.id));
-      }, 1800);
+      }, 4000);
     } catch (err) {
       setPendingMessages((items) =>
         items.map((item) => item.id === pending.id
