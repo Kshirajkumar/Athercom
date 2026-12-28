@@ -190,30 +190,17 @@ function PageLoadingSkeleton({ screen }: { screen: ScreenId }) {
 
 function AppBootSkeleton() {
   return (
-    <div className="ambient-canvas flex h-full min-h-0 w-full items-center justify-center p-5">
-      <div className="content-grouped-card w-full max-w-[390px] rounded-[28px] p-5 shadow-xl" role="status" aria-label="Loading Campus Chat">
-        <div className="mb-5 flex items-center gap-3">
-          <Skeleton className="h-12 w-12 rounded-2xl" />
-          <div className="flex flex-1 flex-col gap-2">
-            <Skeleton className="h-4 w-36" />
-            <Skeleton className="h-3 w-48 max-w-full" />
-          </div>
+    <div className="ambient-canvas flex h-full min-h-0 w-full items-center justify-center overflow-hidden p-5">
+      <div className="boot-surface flex w-full max-w-[360px] flex-col items-center rounded-[30px] px-7 py-9 text-center" role="status" aria-label="Loading Campus Chat">
+        <div className="boot-logo-wrap mb-5 grid h-[76px] w-[76px] place-items-center rounded-[25px]">
+          <img src="/icon.svg" alt="" className="h-12 w-12" />
         </div>
-        <div className="flex flex-col gap-3">
-          {Array.from({ length: 4 }, (_, index) => (
-            <div key={index} className="flex items-center gap-3">
-              <Skeleton className="h-10 w-10 rounded-full" />
-              <div className="flex flex-1 flex-col gap-2">
-                <Skeleton className="h-3.5 w-2/5" />
-                <Skeleton className="h-3 w-4/5" />
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="mt-5 h-1 overflow-hidden rounded-full bg-[var(--fill-tertiary)]">
+        <h1 className="m-0 text-[23px] font-bold tracking-[-0.04em] text-[var(--label)]">Campus Chat</h1>
+        <p className="mb-0 mt-1 text-[13px] text-[var(--label-secondary)]">Your conversations, getting ready.</p>
+        <div className="mt-7 h-1 w-full overflow-hidden rounded-full bg-[var(--fill-tertiary)]">
           <div className="h-full w-1/3 animate-loading-progress rounded-full bg-[var(--accent-fill)]" />
         </div>
-        <p className="mb-0 mt-3 text-center text-xs text-[var(--label-secondary)]">Preparing your workspace…</p>
+        <p className="mb-0 mt-3 text-[11px] font-medium tracking-[0.02em] text-[var(--label-tertiary)]">SECURE · CONNECTED · READY</p>
       </div>
     </div>
   );
@@ -258,6 +245,7 @@ function writeStoredMood(mood: MoodId) {
 function CampusChatApp() {
   const { keyboardOpen } = useAppViewport();
   const [authReady, setAuthReady] = useState(false);
+  const [bootTimedOut, setBootTimedOut] = useState(false);
   const [me, setMe] = useState<DbUserPublic | null>(null);
   const [googleClientId, setGoogleClientId] = useState<string | null>(null);
   const [neonAuthEnabled, setNeonAuthEnabled] = useState(false);
@@ -479,6 +467,18 @@ function CampusChatApp() {
     };
   }, [authReady, uid]);
 
+  // Keep one branded boot screen visible through the initial session + core chat/contact
+  // hydration, avoiding a second flash of collection skeletons after the auth screen.
+  // A bounded fallback prevents a failed subscription from trapping the user forever.
+  useEffect(() => {
+    if (!authReady || !me || (collectionsLoaded.chats && collectionsLoaded.contacts)) {
+      setBootTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setBootTimedOut(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [authReady, me?.uid, collectionsLoaded.chats, collectionsLoaded.contacts]);
+
   // Resolve pending deep-link invite after authentication completes
   useEffect(() => {
     if (!authReady || !uid) return;
@@ -645,7 +645,7 @@ function CampusChatApp() {
   }, [contacts, contactQuery]);
 
   // Auth loading state
-  if (!authReady) return <AppBootSkeleton />;
+  if (!authReady || (me && !(collectionsLoaded.chats && collectionsLoaded.contacts) && !bootTimedOut)) return <AppBootSkeleton />;
 
   // Signed-out Sign-In screen
   if (!me) {
