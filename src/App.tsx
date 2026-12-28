@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Calendar,
@@ -292,6 +292,8 @@ function CampusChatApp() {
 
   // Navigation & local UI state
   const [activeScreen, setActiveScreen] = useState<ScreenId>('chats');
+  const [swipeDirection, setSwipeDirection] = useState<'left' | 'right' | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [activeGameId, setActiveGameId] = useState<GameId | null>(null);
@@ -814,7 +816,8 @@ function CampusChatApp() {
       : [],
   }));
 
-  const handleSelectTab = (tab: MainTab) => {
+  const handleSelectTab = (tab: MainTab, direction: 'left' | 'right' | null = null) => {
+    setSwipeDirection(direction);
     playUiSound('nav', settings.soundsAndMotion);
     if (tab === 'chats') setActiveScreen('chats');
     if (tab === 'contacts') setActiveScreen('contacts');
@@ -825,6 +828,35 @@ function CampusChatApp() {
     }
     if (tab === 'rooms') setActiveScreen('rooms');
     if (tab === 'profile') setActiveScreen('profile');
+  };
+
+  const handleMobileTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (isMobileSubView || keyboardOpen || event.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const target = event.target;
+    if (target instanceof HTMLElement && target.closest('button, a, input, textarea, select, [role="slider"]')) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = event.touches[0];
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleMobileTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || isMobileSubView || keyboardOpen || event.changedTouches.length !== 1) return;
+    const touch = event.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+    const tabs: MainTab[] = ['chats', 'contacts', 'games', 'rooms', 'profile'];
+    const currentIndex = tabs.findIndex((tab) => tab === activeTab);
+    const nextIndex = currentIndex + (dx < 0 ? 1 : -1);
+    if (currentIndex < 0 || nextIndex < 0 || nextIndex >= tabs.length) return;
+    handleSelectTab(tabs[nextIndex], dx < 0 ? 'left' : 'right');
   };
 
   const handleStartDirectChat = async (peer: DbUserPublic) => {
@@ -1727,7 +1759,19 @@ function CampusChatApp() {
             : 'pb-[max(80px,calc(70px+env(safe-area-inset-bottom)))]'
         }`}
       >
-        <div className="min-h-0 flex-1 overflow-x-hidden"><Suspense fallback={<PageLoadingSkeleton screen={activeScreen} />}>{renderDetailContent(false)}</Suspense></div>
+        <div
+          className="min-h-0 flex-1 overflow-hidden"
+          onTouchStart={handleMobileTouchStart}
+          onTouchEnd={handleMobileTouchEnd}
+          onTouchCancel={() => { touchStartRef.current = null; }}
+        >
+          <div
+            key={activeScreen + ':' + (activeChatId ?? '') + ':' + (activeRoomId ?? '') + ':' + (activeGameId ?? '')}
+            className={'page-transition-enter h-full min-h-0 overflow-x-hidden' + (swipeDirection ? ' page-swipe-' + swipeDirection : '')}
+          >
+            <Suspense fallback={<PageLoadingSkeleton screen={activeScreen} />}>{renderDetailContent(false)}</Suspense>
+          </div>
+        </div>
         {!isMobileSubView && !keyboardOpen && (
           <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
         )}
@@ -1780,7 +1824,7 @@ function CampusChatApp() {
             : renderChatsPanel()}
         </section>
 
-        <main aria-label="Workspace detail" className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <main key={activeScreen + ':' + (activeChatId ?? '') + ':' + (activeRoomId ?? '') + ':' + (activeGameId ?? '')} aria-label="Workspace detail" className="page-transition-enter flex h-full min-w-0 flex-1 flex-col overflow-hidden">
           {['chats', 'contacts'].includes(activeScreen) && activeChat ? (
             <LiveConversation
               chat={activeChat}
