@@ -29,6 +29,7 @@ import {
   getOrCreateDirectChat,
   getPublicUser,
   leaveGroupChatDb,
+  joinRoomDb,
   listPublicDirectory,
   lookupUserByUsername,
   markAlertReadDb,
@@ -1450,8 +1451,12 @@ function CampusChatApp() {
                 size="sm"
                 fullWidth
                 onClick={() => {
-                  setActiveRoomId(room.id);
-                  setActiveScreen(room.kind === 'watch' ? 'watch' : 'live');
+                  void joinRoomDb(room.id).then(() => {
+                    setActiveRoomId(room.id);
+                    setActiveScreen(room.kind === 'watch' ? 'watch' : 'live');
+                  }).catch((error) => {
+                    window.alert(error instanceof Error ? error.message : 'Could not join room.');
+                  });
                   playUiSound('tap', settings.soundsAndMotion);
                 }}
               >
@@ -2171,6 +2176,7 @@ function CampusChatApp() {
               return;
             }
             const id = await createRoomDb(roomTitleInput.trim(), roomKindInput);
+            await joinRoomDb(id);
             setRoomTitleInput('');
             setNewRoomOpen(false);
             setActiveRoomId(id);
