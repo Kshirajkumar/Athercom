@@ -2321,51 +2321,117 @@ export function createApiApp() {
   app.post('/api/games/:gameId/move', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
     const gameId = String(req.params.gameId || '');
-    const { boardState, nextTurnUid, status, winnerUid } = req.body as {
-      boardState?: string;
-      nextTurnUid?: string;
-      status?: string;
-      winnerUid?: string;
-    };
-    if (
-      typeof boardState !== 'string' ||
-      typeof nextTurnUid !== 'string' ||
-      (status !== 'active' && status !== 'finished')
-    ) {
-      res.status(400).json({ error: 'Invalid move payload.' });
+    const body = req.body as { action?: { index?: number; column?: number } };
+    const action = body?.action;
+    if (!action || (action.index === undefined && action.column === undefined)) {
+      res.status(400).json({ error: 'A valid move action is required.' });
       return;
     }
     try {
       const db = getDb();
       const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
       const game = rows[0];
-      if (!game || game.status !== 'active' || game.turnUid !== me.uid) {
-        res.status(403).json({ error: 'Not your turn.' });
+      if (!game || game.status !== 'active') {
+        res.status(404).json({ error: 'This game is not active.' });
         return;
       }
-      const validPlayers = new Set(
-        [game.creatorId, game.opponentId].filter((v): v is string => typeof v === 'string' && v.length > 0)
-      );
-      if (!validPlayers.has(nextTurnUid) || (winnerUid && !validPlayers.has(winnerUid))) {
-        res.status(400).json({ error: 'Invalid player reference.' });
+      if (!game.opponentId || (game.creatorId !== me.uid && game.opponentId !== me.uid)) {
+        res.status(403).json({ error: 'You are not a player in this match.' });
         return;
       }
-      const moved = await db
-        .update(games)
-        .set({
-          boardState: boardState.slice(0, 400),
-          turnUid: nextTurnUid,
-          status,
-          winnerUid: winnerUid ?? null,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active')))
+      if (game.turnUid !== me.uid) {
+        res.status(409).json({ error: 'It is not your turn.' });
+        return;
+      }
+      if (game.type !== 'tictactoe' && game.type !== 'connect4') {
+        res.status(400).json({ error: 'This game does not support this move endpoint.' });
+        return;
+      }
+
+      let nextBoard = '';
+      let winner: 'creator' | 'opponent' | 'draw' | null = null;
+      let valid = false;
+      if (game.type === 'tictactoe') {
+        if (!Number.isInteger(action.index) || action.index! < 0 || action.index! > 8 || action.column !== undefined) {
+          res.status(400).json({ error: 'Choose a valid board square.' });
+          return;
+        }
+        const cells = game.boardState.split(',').slice(0, 9);
+        if (cells.length !== 9 || cells.some((cell) => !['-', 'X', 'O'].includes(cell))) {
+          res.status(409).json({ error: 'The saved board is invalid. This match cannot continue.' });
+          return;
+        }
+        const expectedCreator = cells.filter((cell) => cell === 'X').length;
+        const expectedOpponent = cells.filter((cell) => cell === 'O').length;
+        if (expectedCreator < expectedOpponent || expectedCreator > expectedOpponent + 1) {
+          res.status(409).json({ error: 'The saved board is inconsistent. This match cannot continue.' });
+          return;
+        }
+        const mark = me.uid === game.creatorId ? 'X' : 'O';
+        if ((mark === 'X' && expectedCreator !== expectedOpponent) || (mark === 'O' && expectedCreator !== expectedOpponent + 1) || cells[action.index!] !== '-') {
+          res.status(409).json({ error: 'That move is not legal for the current board.' });
+          return;
+        }
+        cells[action.index!] = mark;
+        const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+        const line = lines.find(([a,b,c]) => cells[a] !== '-' && cells[a] === cells[b] && cells[b] === cells[c]);
+        if (line) winner = cells[line[0]] === 'X' ? 'creator' : 'opponent';
+        else if (cells.every((cell) => cell !== '-')) winner = 'draw';
+        nextBoard = cells.join(',');
+        valid = true;
+      } else {
+        if (!Number.isInteger(action.column) || action.column! < 0 || action.column! > 6 || action.index !== undefined) {
+          res.status(400).json({ error: 'Choose a valid column.' });
+          return;
+        }
+        const rows = game.boardState.split('|');
+        if (rows.length !== 6 || rows.some((row) => row.length !== 7 || /[^RY-]/.test(row))) {
+          res.status(409).json({ error: 'The saved board is invalid. This match cannot continue.' });
+          return;
+        }
+        const grid = rows.map((row) => row.split(''));
+        const mark = me.uid === game.creatorId ? 'R' : 'Y';
+        let targetRow = -1;
+        for (let r = 5; r >= 0; r--) {
+          if (grid[r][action.column!] === '-') { targetRow = r; break; }
+        }
+        if (targetRow < 0) {
+          res.status(409).json({ error: 'That column is full.' });
+          return;
+        }
+        grid[targetRow][action.column!] = mark;
+        const directions = [[0,1],[1,0],[1,1],[1,-1]];
+        const hasFour = directions.some(([dr,dc]) => {
+          let count = 1;
+          for (const sign of [-1,1]) {
+            let r = targetRow + dr * sign, c = action.column! + dc * sign;
+            while (r >= 0 && r < 6 && c >= 0 && c < 7 && grid[r][c] === mark) {
+              count++; r += dr * sign; c += dc * sign;
+            }
+          }
+          return count >= 4;
+        });
+        if (hasFour) winner = mark === 'R' ? 'creator' : 'opponent';
+        else if (grid.every((row) => row.every((cell) => cell !== '-'))) winner = 'draw';
+        nextBoard = grid.map((row) => row.join('')).join('|');
+        valid = true;
+      }
+      if (!valid) {
+        res.status(400).json({ error: 'Move rejected.' });
+        return;
+      }
+      const finished = winner !== null;
+      const winnerUid = winner === 'creator' ? game.creatorId : winner === 'opponent' ? game.opponentId : winner === 'draw' ? 'draw' : null;
+      const nextTurnUid = finished ? me.uid : (me.uid === game.creatorId ? game.opponentId : game.creatorId);
+      const moved = await db.update(games)
+        .set({ boardState: nextBoard, turnUid: nextTurnUid, status: finished ? 'finished' : 'active', winnerUid, updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active'), eq(games.boardState, game.boardState)))
         .returning({ id: games.id });
       if (moved.length === 0) {
         res.status(409).json({ error: 'The game changed before your move was saved. Refresh and try again.' });
         return;
       }
-      broadcastTopicUpdate('games', Array.from(validPlayers));
+      broadcastTopicUpdate('games', [game.creatorId, game.opponentId]);
       res.json({ ok: true });
     } catch (err) {
       console.error('Submit game move failed:', err);
