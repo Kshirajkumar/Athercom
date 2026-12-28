@@ -14,10 +14,10 @@ const endpoints: RuntimeNeonEndpoints = {
     ''
   )
     .trim()
-    .replace(/\/+$/, ''),
+    .replace(/\\/+$/, ''),
   neonDataApiUrl: ((import.meta.env.VITE_NEON_DATA_API_URL as string | undefined) || '')
     .trim()
-    .replace(/\/+$/, ''),
+    .replace(/\\/+$/, ''),
 };
 
 function buildNeonAuth(url: string) {
@@ -48,10 +48,10 @@ export function configureNeonClient(next: {
   neonAuthUrl?: string | null;
   neonDataApiUrl?: string | null;
 }): void {
-  const nextAuth = (next.neonAuthUrl || endpoints.neonAuthUrl || '').trim().replace(/\/+$/, '');
+  const nextAuth = (next.neonAuthUrl || endpoints.neonAuthUrl || '').trim().replace(/\\/+$/, '');
   const nextDataApi = (next.neonDataApiUrl || endpoints.neonDataApiUrl || '')
     .trim()
-    .replace(/\/+$/, '');
+    .replace(/\\/+$/, '');
   endpoints.neonAuthUrl = nextAuth;
   endpoints.neonDataApiUrl = nextDataApi;
 }
@@ -129,24 +129,49 @@ export async function neonSignUpEmail(
     if (!/already|exist|registered/i.test(message)) {
       throw new Error(message || 'Could not create your account.');
     }
-    const resend = await auth.emailOtp.sendVerificationOtp({ email, type: 'email-verification' });
-    if (resend?.error) throw new Error(resend.error.message || 'Could not send a verification code.');
+    // Existing unverified account: resend using the public Neon SDK auth client.
+    const client = getNeonDataApi();
+    if (!client) throw new Error('Neon Auth or Data API is not configured.');
+    const resend = await client.auth.emailOtp.sendVerificationOtp({
+      email,
+      type: 'email-verification',
+    });
+    if (resend?.error) {
+      throw new Error(resend.error.message || 'Could not send a verification code.');
+    }
   }
 }
 
-export async function neonVerifyEmailOtp(email: string, otp: string, password: string): Promise<string> {
-  const auth = getNeonAuth();
-  if (!auth) throw new Error('Neon Auth is not configured.');
-  const result = await auth.emailOtp.verifyEmail({ email, otp });
-  if (result?.error) throw new Error(result.error.message || 'The verification code is invalid or expired.');
+export async function neonVerifyEmailOtp(
+  email: string,
+  otp: string,
+  password: string
+): Promise<string> {
+  const client = getNeonDataApi();
+  if (!client) throw new Error('Neon Auth or Data API is not configured.');
+
+  // Email OTP methods are exposed on the public Neon SDK client's auth namespace,
+  // not on createInternalNeonAuth(). Calling auth.emailOtp on the internal
+  // Better Auth adapter causes "Cannot read properties of undefined".
+  const result = await client.auth.emailOtp.verifyEmail({ email, otp });
+  if (result?.error) {
+    throw new Error(result.error.message || 'The verification code is invalid or expired.');
+  }
+
+  // Verification completes first; password sign-in then establishes the app session.
   return neonSignInEmail(email, password);
 }
 
 export async function neonResendEmailVerification(email: string): Promise<void> {
-  const auth = getNeonAuth();
-  if (!auth) throw new Error('Neon Auth is not configured.');
-  const result = await auth.emailOtp.sendVerificationOtp({ email, type: 'email-verification' });
-  if (result?.error) throw new Error(result.error.message || 'Could not resend the verification code.');
+  const client = getNeonDataApi();
+  if (!client) throw new Error('Neon Auth or Data API is not configured.');
+  const result = await client.auth.emailOtp.sendVerificationOtp({
+    email,
+    type: 'email-verification',
+  });
+  if (result?.error) {
+    throw new Error(result.error.message || 'Could not resend the verification code.');
+  }
 }
 
 export async function neonSignInWithGoogle(): Promise<void> {
