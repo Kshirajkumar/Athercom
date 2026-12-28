@@ -545,91 +545,12 @@ export function createApiApp() {
   });
 
   // Email + password signup
-  app.post('/api/auth/signup', async (req, res) => {
-    if (!isDatabaseConfigured()) {
-      res.status(503).json({
-        error:
-          'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
-      });
-      return;
-    }
-    try {
-      await ensureNeonSchema();
-      const body = req.body as { email?: string; password?: string; name?: string; publicKeyJwk?: string };
-      const email = (body.email ?? '').trim().toLowerCase();
-      const password = body.password ?? '';
-      const displayName = (body.name ?? '').trim().slice(0, 60);
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        res.status(400).json({ error: 'Enter a valid email address.' });
-        return;
-      }
-      if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
-        return;
-      }
-      if (displayName.length < 2) {
-        res.status(400).json({ error: 'Display name must be at least 2 characters.' });
-        return;
-      }
-
-      const db = getDb();
-      const existing = await db.select({ uid: users.uid }).from(users).where(eq(users.email, email)).limit(1);
-      if (existing.length > 0) {
-        res.status(409).json({
-          error: 'An account already exists with this email address. Switch to Log in instead.',
-        });
-        return;
-      }
-
-      const uid = newId('usr');
-      const fallbackHandle = await generateUniqueUsername(db, displayName || email.split('@')[0], uid);
-      const passwordHash = await hashPassword(password);
-      const glyph = displayName.charAt(0).toUpperCase() || 'C';
-
-      const [createdUser] = await db.transaction(async (tx) => {
-        const [u] = await tx
-          .insert(users)
-          .values({
-            uid,
-            email,
-            passwordHash,
-            name: displayName,
-            username: fallbackHandle,
-            usernameLower: fallbackHandle.toLowerCase(),
-            avatarGlyph: glyph,
-            publicKeyJwk: typeof body.publicKeyJwk === 'string' ? body.publicKeyJwk : null,
-            online: true,
-            emailVerified: true,
-          })
-          .returning();
-        await tx.insert(userPrivate).values({
-          uid,
-          phone: '',
-          usernameChosen: false,
-        });
-        return [u];
-      });
-
-      const token = signSessionToken(createdUser.uid, createdUser.tokenVersion);
-      setSessionCookie(res, req, token);
-      res.status(201).json({
-        token,
-        user: toPublicUser(createdUser),
-        settings: toSettings(undefined),
-        phone: '',
-        needsUsernameSetup: true,
-      });
-    } catch (error) {
-      const code = getPgErrorCode(error);
-      if (code === '23505') {
-        res.status(409).json({
-          error: 'An account already exists with this email address. Switch to Log in instead.',
-        });
-        return;
-      }
-      console.error('Signup failed:', error);
-      res.status(500).json({ error: 'Could not create account. Please try again.' });
-    }
+  // Legacy password signup is intentionally disabled. New accounts must be
+  // created through Neon Auth so email verification cannot be bypassed.
+  app.post('/api/auth/signup', (_req, res) => {
+    res.status(410).json({
+      error: 'Password signup has been retired. Create your account through the verified Neon Auth flow.',
+    });
   });
 
   // Email + password login
@@ -1449,6 +1370,10 @@ export function createApiApp() {
         res.status(403).json({ error: 'Forbidden.' });
         return;
       }
+      if (!['owner', 'admin'].includes(myMem[0].role)) {
+        res.status(403).json({ error: 'Only group owners and admins can add members.' });
+        return;
+      }
       const chatRows = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
       if (chatRows.length === 0 || chatRows[0].type !== 'group') {
         res.status(400).json({ error: 'Members can only be added to group chats.' });
@@ -1969,22 +1894,28 @@ export function createApiApp() {
     }
   });
 
-  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req, res) => {
+  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
     const roomId = String(req.params.roomId || '');
     const { isPlaying, positionSec } = req.body as { isPlaying?: boolean; positionSec?: number };
-    if (typeof isPlaying !== 'boolean') {
+    if (typeof isPlaying !== 'boolean' || (positionSec !== undefined && (!Number.isFinite(positionSec) || positionSec < 0))) {
       res.status(400).json({ error: 'Invalid playback payload.' });
       return;
     }
     try {
-      await getDb()
+      const updated = await getDb()
         .update(rooms)
         .set({
           isPlaying,
           positionSec: Math.max(0, Math.round(Number(positionSec ?? 0))),
           updatedAt: new Date(),
         })
-        .where(eq(rooms.id, roomId));
+        .where(and(eq(rooms.id, roomId), eq(rooms.hostId, me.uid)))
+        .returning({ id: rooms.id });
+      if (updated.length === 0) {
+        res.status(403).json({ error: 'Only the room host can control playback, or the room no longer exists.' });
+        return;
+      }
       broadcastTopicUpdate('rooms');
       res.json({ ok: true });
     } catch (err) {
