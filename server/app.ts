@@ -884,10 +884,17 @@ export function createApiApp() {
           .update(users)
           .set({ username: clean, usernameLower: lower, updatedAt: new Date() })
           .where(eq(users.uid, me.uid));
+
+        // Upsert the private profile marker. Older Neon-auth users may have a
+        // public users row but no user_private row; a plain UPDATE silently
+        // affects zero rows and makes onboarding reappear on every login.
         await tx
-          .update(userPrivate)
-          .set({ usernameChosen: true, updatedAt: new Date() })
-          .where(eq(userPrivate.uid, me.uid));
+          .insert(userPrivate)
+          .values({ uid: me.uid, usernameChosen: true })
+          .onConflictDoUpdate({
+            target: userPrivate.uid,
+            set: { usernameChosen: true, updatedAt: new Date() },
+          });
       });
       res.json({ username: clean, usernameLower: lower });
     } catch (err) {
