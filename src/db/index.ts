@@ -271,6 +271,8 @@ CREATE TABLE IF NOT EXISTS truth_dare_sessions (
 );
 CREATE INDEX IF NOT EXISTS truth_dare_sessions_chat_status_idx
   ON truth_dare_sessions(chat_id, status, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS truth_dare_one_active_per_chat_idx
+  ON truth_dare_sessions(chat_id) WHERE status = 'active';
 
 CREATE TABLE IF NOT EXISTS truth_dare_turns (
   id TEXT PRIMARY KEY,
