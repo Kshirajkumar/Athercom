@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, audit-security-hardening-20261228]
+    branches: [main, arcade-multiplayer-production-hardening]
 
 permissions:
   contents: read
