@@ -51,10 +51,13 @@ ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS cc_users_authenticated_read ON public.users;
 CREATE POLICY cc_users_authenticated_read ON public.users
   FOR SELECT TO authenticated USING (uid = auth.user_id());
+-- Keep password hashes and token versions inaccessible through the Data API.
 DROP POLICY IF EXISTS cc_users_update_own ON public.users;
-CREATE POLICY cc_users_update_own ON public.users
-  FOR UPDATE TO authenticated
-  USING (uid = auth.user_id()) WITH CHECK (uid = auth.user_id());
+REVOKE UPDATE ON public.users FROM authenticated;
+REVOKE SELECT ON public.users FROM authenticated;
+GRANT SELECT (uid, email, name, username, username_lower, mode, status,
+  avatar_glyph, theme_color, public_key_jwk, online, email_verified,
+  created_at, updated_at) ON public.users TO authenticated;
 
 ALTER TABLE public.attachments ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS cc_attachments_member_read ON public.attachments;
