@@ -107,6 +107,146 @@ function saveReactions(chatId: string, map: ReactionMap): void {
   }
 }
 
+type HighCardValue = { rank: number; suit: string };
+interface HighCardBoardState {
+  round: number;
+  draws: Record<string, HighCardValue>;
+  scores: Record<string, number>;
+  lastRound?: { round: number; cards: Record<string, HighCardValue>; winnerUid: string | null };
+}
+
+function readHighCardState(raw: string): HighCardBoardState {
+  try {
+    const value = JSON.parse(raw) as Partial<HighCardBoardState>;
+    return {
+      round: Number.isInteger(value.round) && (value.round ?? 0) > 0 ? value.round! : 1,
+      draws: value.draws && typeof value.draws === 'object' ? value.draws : {},
+      scores: value.scores && typeof value.scores === 'object' ? value.scores : {},
+      lastRound: value.lastRound,
+    };
+  } catch {
+    return { round: 1, draws: {}, scores: {} };
+  }
+}
+
+function cardLabel(card?: HighCardValue): string {
+  if (!card) return 'Waiting';
+  const rank = card.rank === 14 ? 'A' : card.rank === 13 ? 'K' : card.rank === 12 ? 'Q' : card.rank === 11 ? 'J' : String(card.rank);
+  return `${rank}${card.suit}`;
+}
+
+function InlineHighCardGame({ gameId, me, soundEnabled }: {
+  gameId: string;
+  me: DbUserPublic;
+  soundEnabled: boolean;
+}) {
+  const [game, setGame] = useState<DbGameSession | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => subscribeToGames((items) => {
+    setGame(items.find((item) => item.id === gameId) ?? null);
+  }), [gameId]);
+
+  const board = game ? readHighCardState(game.boardState) : null;
+  const isCreator = game?.creatorId === me.uid;
+  const isOpponent = game?.opponentId === me.uid;
+  const isPlayer = Boolean(isCreator || isOpponent);
+  const isMyTurn = game?.status === 'active' && game.turnUid === me.uid;
+  const otherName = isCreator ? game?.opponentName : game?.creatorName;
+
+  const join = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await joinMultiplayerGameDb(gameId);
+      playUiSound('tap', soundEnabled);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not join this match.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const draw = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await drawHighCardDb(gameId);
+      playUiSound('tap', soundEnabled);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not draw a card.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!game || !board) {
+    return <div className="rounded-2xl border border-[var(--separator)] p-3 text-[12px] text-[var(--label-secondary)]">Loading card table…</div>;
+  }
+
+  const lastCards = board.lastRound?.cards ?? {};
+  const suitColor = (card?: HighCardValue) => card?.suit === '♥' || card?.suit === '♦' ? 'text-rose-500' : 'text-slate-900';
+  const rankLabel = (card?: HighCardValue) => card ? cardLabel(card) : '—';
+
+  return (
+    <div className="content-grouped-card flex w-full max-w-[360px] flex-col gap-3 rounded-2xl p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-text)]"><Sparkles className="h-4 w-4" /></div>
+          <div>
+            <div className="text-[13px] font-bold text-[var(--label)]">High Card Duel</div>
+            <div className="text-[11px] text-[var(--label-secondary)]">Best of three · in-chat match</div>
+          </div>
+        </div>
+        <span className="rounded-full bg-[var(--fill-tertiary)] px-2 py-1 text-[10px] font-semibold text-[var(--label-secondary)]">
+          {game.status === 'finished' ? 'Finished' : game.status === 'waiting' ? 'Open invite' : `Round ${board.round}`}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        {[{ uid: game.creatorId, name: game.creatorName }, { uid: game.opponentId || '', name: game.opponentName || 'Waiting for player' }].map((player) => {
+          const card = lastCards[player.uid];
+          const currentCard = board.draws[player.uid];
+          const shown = card ?? currentCard;
+          return (
+            <div key={player.uid || 'opponent'} className="flex flex-col items-center gap-1.5 rounded-xl border border-[var(--separator)] bg-[var(--fill-tertiary)] p-2">
+              <span className="max-w-full truncate text-[11px] font-semibold text-[var(--label-secondary)]">{player.name}{player.uid === me.uid ? ' · You' : ''}</span>
+              <div className={`grid h-[76px] w-[54px] place-items-center rounded-lg border border-slate-300 bg-white text-[22px] font-black shadow-sm ${suitColor(shown)}`}>
+                {rankLabel(shown)}
+              </div>
+              <span className="font-mono-tabular text-[12px] font-bold text-[var(--label)]">{board.scores[player.uid] ?? 0} wins</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="text-center text-[11.5px] text-[var(--label-secondary)]">
+        {game.status === 'waiting' ? (isCreator ? 'Waiting for someone in this chat to join.' : 'A player has invited this chat to a card duel.') :
+          game.status === 'finished' ? (game.winnerUid === me.uid ? 'You won the duel.' : game.winnerUid ? `${game.winnerUid === game.creatorId ? game.creatorName : game.opponentName} won the duel.` : 'The match ended.') :
+          !isPlayer ? 'You are watching this match.' :
+          isMyTurn ? 'Your turn. Draw one card.' : `Waiting for ${otherName || 'the other player'}.`}
+      </div>
+
+      {game.status === 'waiting' && !isCreator && (
+        <Button fullWidth size="sm" variant="primary" loading={busy} onClick={join}>Join card duel</Button>
+      )}
+      {game.status === 'active' && isPlayer && (
+        <Button fullWidth size="sm" variant="primary" loading={busy} disabled={!isMyTurn || Boolean(board.draws[me.uid])} onClick={draw}>
+          {board.draws[me.uid] ? 'Card drawn · waiting for opponent' : isMyTurn ? 'Draw a card' : 'Waiting for your turn'}
+        </Button>
+      )}
+      {board.lastRound && (
+        <div className="rounded-xl bg-[var(--fill-tertiary)] px-3 py-2 text-center text-[11px] text-[var(--label-secondary)]">
+          Round {board.lastRound.round}: {cardLabel(board.lastRound.cards[game.creatorId])} vs {cardLabel(board.lastRound.cards[game.opponentId || ''])}
+          {board.lastRound.winnerUid ? ' · Point awarded' : ' · Tie'}
+        </div>
+      )}
+      {error && <Alert tone="danger">{error}</Alert>}
+    </div>
+  );
+}
+
 export function LiveConversation({
   chat,
   me,
@@ -599,6 +739,13 @@ export function LiveConversation({
             const waveformBars = msg.kind === 'voice' ? generateWaveformBars(msg.id, 18) : [];
 
             if (msg.kind === 'game' && msg.inviteGameId && msg.inviteGameType && !msg.deleted) {
+              if (msg.inviteGameType === 'highcard') {
+                return (
+                  <div key={msg.id} className={`my-1.5 flex w-full ${isMe ? 'justify-end' : 'justify-start'}`}>
+                    <InlineHighCardGame gameId={msg.inviteGameId} me={me} soundEnabled={soundEnabled} />
+                  </div>
+                );
+              }
               return (
                 <div
                   key={msg.id}
@@ -988,6 +1135,16 @@ export function LiveConversation({
                 Connect Four
               </Button>
             </div>
+            <Button
+              fullWidth
+              variant="primary"
+              onClick={async () => {
+                setActivePanel('none');
+                await onStartGameInvite(chat, 'highcard');
+              }}
+            >
+              <Sparkles className="me-2 h-4 w-4" /> High Card Duel · Play in chat
+            </Button>
             <Button
               fullWidth
               variant="secondary"
