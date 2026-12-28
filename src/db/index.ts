@@ -294,24 +294,31 @@ BEGIN
     REVOKE ALL ON users FROM authenticated;
     GRANT SELECT (uid, name, username, username_lower, mode, status, avatar_glyph, theme_color, public_key_jwk, online, updated_at) ON users TO authenticated;
     GRANT SELECT, INSERT, UPDATE, DELETE ON user_private, contacts, chats, chat_members, messages, rooms, room_messages, events, event_rsvps, alerts, games TO authenticated;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON truth_dare_sessions, truth_dare_turns TO authenticated;
+    GRANT SELECT ON truth_dare_sessions, truth_dare_turns TO authenticated;
+    REVOKE INSERT, UPDATE, DELETE ON truth_dare_sessions, truth_dare_turns FROM authenticated;
+
+    CREATE OR REPLACE FUNCTION public.cc_is_chat_member(p_chat_id text)
+    RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = public, pg_temp
+    AS $
+      SELECT EXISTS (SELECT 1 FROM public.chat_members cm
+        WHERE cm.chat_id = p_chat_id AND cm.uid = auth.user_id()::text)
+    $;
+    REVOKE ALL ON FUNCTION public.cc_is_chat_member(text) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION public.cc_is_chat_member(text) TO authenticated;
 
     ALTER TABLE truth_dare_sessions ENABLE ROW LEVEL SECURITY;
     ALTER TABLE truth_dare_turns ENABLE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS cc_truth_dare_sessions_member ON truth_dare_sessions;
-    CREATE POLICY cc_truth_dare_sessions_member ON truth_dare_sessions FOR ALL TO authenticated
-      USING (EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = truth_dare_sessions.chat_id AND cm.uid = auth.user_id()::text))
-      WITH CHECK (EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = truth_dare_sessions.chat_id AND cm.uid = auth.user_id()::text));
+    CREATE POLICY cc_truth_dare_sessions_member ON truth_dare_sessions FOR SELECT TO authenticated
+      USING (public.cc_is_chat_member(chat_id));
     DROP POLICY IF EXISTS cc_truth_dare_turns_participant ON truth_dare_turns;
     CREATE POLICY cc_truth_dare_turns_participant ON truth_dare_turns FOR SELECT TO authenticated
-      USING (EXISTS (
-        SELECT 1 FROM truth_dare_sessions s
-        WHERE s.id = truth_dare_turns.session_id
-          AND EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = s.chat_id AND cm.uid = auth.user_id()::text)
-      ));
-    DROP POLICY IF EXISTS cc_truth_dare_turns_insert_participant ON truth_dare_turns;
-    CREATE POLICY cc_truth_dare_turns_insert_participant ON truth_dare_turns FOR INSERT TO authenticated
-      WITH CHECK (selected_uid = auth.user_id()::text OR asker_uid = auth.user_id()::text);
+      USING (
+        kind = 'dare'
+        OR asker_uid = auth.user_id()::text
+        OR selected_uid = auth.user_id()::text
+      );
 
     ALTER TABLE user_private ENABLE ROW LEVEL SECURITY;
     ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;
