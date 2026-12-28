@@ -14,10 +14,10 @@ const endpoints: RuntimeNeonEndpoints = {
     ''
   )
     .trim()
-    .replace(/\\/+$/, ''),
+    .replace(/\/+$/, ''),
   neonDataApiUrl: ((import.meta.env.VITE_NEON_DATA_API_URL as string | undefined) || '')
     .trim()
-    .replace(/\\/+$/, ''),
+    .replace(/\/+$/, ''),
 };
 
 function buildNeonAuth(url: string) {
@@ -48,10 +48,10 @@ export function configureNeonClient(next: {
   neonAuthUrl?: string | null;
   neonDataApiUrl?: string | null;
 }): void {
-  const nextAuth = (next.neonAuthUrl || endpoints.neonAuthUrl || '').trim().replace(/\\/+$/, '');
+    .replace(/\/+$/, ''),
   const nextDataApi = (next.neonDataApiUrl || endpoints.neonDataApiUrl || '')
     .trim()
-    .replace(/\\/+$/, '');
+    .replace(/\/+$/, ''),
   endpoints.neonAuthUrl = nextAuth;
   endpoints.neonDataApiUrl = nextDataApi;
 }
