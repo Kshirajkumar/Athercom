@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Calendar,
@@ -66,15 +66,17 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveSignInScreen } from './components/LiveAuthScreens';
 import { UsernameScreen } from './components/AuthScreens';
 import { BottomNav, DesktopSidebar } from './components/BottomNav';
-import { LiveConversation } from './components/LiveConversation';
-import { LiveGroupInfo } from './components/LiveGroupInfo';
-import { LiveMultiplayerGame } from './components/LiveMultiplayerGame';
-import { LiveRoomStage } from './components/LiveRoomStage';
-import { GamesScreen } from './components/GamesScreen';
-import { SearchScreen } from './components/SearchScreen';
-import { ProfileScreen, SettingsScreen } from './components/UtilityScreens';
-import { QrContactsHub, type QrHubTab } from './components/QrContactsHub';
-import { ScannedProfileDialog } from './components/ScannedProfileDialog';
+const LiveConversation = lazy(() => import('./components/LiveConversation').then((m) => ({ default: m.LiveConversation })));
+const LiveGroupInfo = lazy(() => import('./components/LiveGroupInfo').then((m) => ({ default: m.LiveGroupInfo })));
+const LiveMultiplayerGame = lazy(() => import('./components/LiveMultiplayerGame').then((m) => ({ default: m.LiveMultiplayerGame })));
+const LiveRoomStage = lazy(() => import('./components/LiveRoomStage').then((m) => ({ default: m.LiveRoomStage })));
+const GamesScreen = lazy(() => import('./components/GamesScreen').then((m) => ({ default: m.GamesScreen })));
+const SearchScreen = lazy(() => import('./components/SearchScreen').then((m) => ({ default: m.SearchScreen })));
+const ProfileScreen = lazy(() => import('./components/UtilityScreens').then((m) => ({ default: m.ProfileScreen })));
+const SettingsScreen = lazy(() => import('./components/UtilityScreens').then((m) => ({ default: m.SettingsScreen })));
+import type { QrHubTab } from './components/QrContactsHub';
+const QrContactsHub = lazy(() => import('./components/QrContactsHub').then((m) => ({ default: m.QrContactsHub })));
+const ScannedProfileDialog = lazy(() => import('./components/ScannedProfileDialog').then((m) => ({ default: m.ScannedProfileDialog })));
 import { DetailPageLayout } from './components/layout/PageShell';
 import {
   Alert,
@@ -87,6 +89,7 @@ import {
   PageHeader,
   SearchField,
   SegmentedControl,
+  Skeleton,
   TextField,
 } from './components/ui';
 import { THEME_PRESETS } from './data/seed';
@@ -114,6 +117,55 @@ import {
 import { useAppViewport } from './hooks/useAppViewport';
 
 type FilterMode = 'all' | 'groups' | 'unread';
+
+function ListLoadingSkeleton({ rows = 5 }: { rows?: number }) {
+  return (
+    <div className="flex flex-col gap-1.5 p-2" role="status" aria-label="Loading content">
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="flex items-center gap-3 rounded-xl px-3 py-2.5">
+          <Skeleton className="h-11 w-11 shrink-0 rounded-full" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Skeleton className="h-3.5 w-[46%] max-w-40" />
+            <Skeleton className="h-3 w-[72%] max-w-64" />
+          </div>
+          <Skeleton className="h-2.5 w-9 shrink-0" />
+        </div>
+      ))}
+      <span className="sr-only">Loading your data…</span>
+    </div>
+  );
+}
+
+function AppBootSkeleton() {
+  return (
+    <div className="ambient-canvas flex h-full min-h-0 w-full items-center justify-center p-5">
+      <div className="content-grouped-card w-full max-w-[390px] rounded-[28px] p-5 shadow-xl" role="status" aria-label="Loading Campus Chat">
+        <div className="mb-5 flex items-center gap-3">
+          <Skeleton className="h-12 w-12 rounded-2xl" />
+          <div className="flex flex-1 flex-col gap-2">
+            <Skeleton className="h-4 w-36" />
+            <Skeleton className="h-3 w-48 max-w-full" />
+          </div>
+        </div>
+        <div className="flex flex-col gap-3">
+          {Array.from({ length: 4 }, (_, index) => (
+            <div key={index} className="flex items-center gap-3">
+              <Skeleton className="h-10 w-10 rounded-full" />
+              <div className="flex flex-1 flex-col gap-2">
+                <Skeleton className="h-3.5 w-2/5" />
+                <Skeleton className="h-3 w-4/5" />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-5 h-1 overflow-hidden rounded-full bg-[var(--fill-tertiary)]">
+          <div className="h-full w-1/3 animate-loading-progress rounded-full bg-[var(--accent-fill)]" />
+        </div>
+        <p className="mb-0 mt-3 text-center text-xs text-[var(--label-secondary)]">Preparing your workspace…</p>
+      </div>
+    </div>
+  );
+}
 
 function readStoredThemeMode(): ThemeMode {
   try {
@@ -182,6 +234,9 @@ function CampusChatApp() {
   const [alerts, setAlerts] = useState<DbAlert[]>([]);
   const [games, setGames] = useState<DbGameSession[]>([]);
   const [peerKeys, setPeerKeys] = useState<Record<string, string | null>>({});
+  const [collectionsLoaded, setCollectionsLoaded] = useState({
+    chats: false, contacts: false, alerts: false, rooms: false, events: false, games: false,
+  });
 
   // Navigation & local UI state
   const [activeScreen, setActiveScreen] = useState<ScreenId>('chats');
@@ -334,15 +389,32 @@ function CampusChatApp() {
   const uid = me?.uid;
   useEffect(() => {
     if (!authReady || !uid) return;
-    const unsubChats = subscribeToChats(setChats);
-    const unsubContacts = subscribeToContacts(setContacts);
-    const unsubAlerts = subscribeToAlerts(setAlerts);
-    const unsubRooms = subscribeToRooms(setRooms);
+    setCollectionsLoaded({ chats: false, contacts: false, alerts: false, rooms: false, events: false, games: false });
+    const unsubChats = subscribeToChats((value) => {
+      setChats(value);
+      setCollectionsLoaded((prev) => ({ ...prev, chats: true }));
+    });
+    const unsubContacts = subscribeToContacts((value) => {
+      setContacts(value);
+      setCollectionsLoaded((prev) => ({ ...prev, contacts: true }));
+    });
+    const unsubAlerts = subscribeToAlerts((value) => {
+      setAlerts(value);
+      setCollectionsLoaded((prev) => ({ ...prev, alerts: true }));
+    });
+    const unsubRooms = subscribeToRooms((value) => {
+      setRooms(value);
+      setCollectionsLoaded((prev) => ({ ...prev, rooms: true }));
+    });
     const unsubEvents = subscribeToEvents(({ events: evs, goingIds }) => {
       setEvents(evs);
       setGoingEventIds(goingIds);
+      setCollectionsLoaded((prev) => ({ ...prev, events: true }));
     });
-    const unsubGames = subscribeToGames(setGames);
+    const unsubGames = subscribeToGames((value) => {
+      setGames(value);
+      setCollectionsLoaded((prev) => ({ ...prev, games: true }));
+    });
     return () => {
       unsubChats();
       unsubContacts();
@@ -519,18 +591,7 @@ function CampusChatApp() {
   }, [contacts, contactQuery]);
 
   // Auth loading state
-  if (!authReady) {
-    return (
-      <div className="ambient-canvas flex h-full w-full items-center justify-center p-6">
-        <div className="content-grouped-card flex flex-col items-center gap-3 px-8 py-6">
-          <Avatar glyph="C" size="lg" variant="solid" shape="rounded" />
-          <p className="m-0 text-[14px] font-medium text-[var(--label-secondary)]">
-            Loading Campus Chat...
-          </p>
-        </div>
-      </div>
-    );
-  }
+  if (!authReady) return <AppBootSkeleton />;
 
   // Signed-out Sign-In screen
   if (!me) {
@@ -997,7 +1058,9 @@ function CampusChatApp() {
 
       {/* Chat list */}
       <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
-        {filteredChats.length === 0 ? (
+        {!collectionsLoaded.chats ? (
+          <ListLoadingSkeleton rows={6} />
+        ) : filteredChats.length === 0 ? (
           <EmptyState
             title="No chats yet"
             description="Start an encrypted direct chat or create a study group to begin messaging."
@@ -1149,7 +1212,9 @@ function CampusChatApp() {
             </div>
           </div>
 
-          {filteredContacts.length > 0 ? (
+          {!collectionsLoaded.contacts ? (
+            <ListLoadingSkeleton rows={4} />
+          ) : filteredContacts.length > 0 ? (
             <ListSection title="Saved contacts">
               {filteredContacts.map((c) => (
                 <button
@@ -1254,7 +1319,9 @@ function CampusChatApp() {
       />
 
       <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 sm:p-5">
-        {rooms.length === 0 ? (
+        {!collectionsLoaded.rooms ? (
+          <ListLoadingSkeleton rows={4} />
+        ) : rooms.length === 0 ? (
           <EmptyState
             icon={<Radio className="h-5 w-5" aria-hidden="true" />}
             title="No active rooms"
@@ -1333,7 +1400,9 @@ function CampusChatApp() {
         />
       }
     >
-      {events.length === 0 ? (
+      {!collectionsLoaded.events ? (
+        <ListLoadingSkeleton rows={4} />
+      ) : events.length === 0 ? (
         <EmptyState
           icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
           title="No events scheduled"
@@ -1404,7 +1473,9 @@ function CampusChatApp() {
         />
       }
     >
-      {alerts.length === 0 ? (
+      {!collectionsLoaded.alerts ? (
+        <ListLoadingSkeleton rows={4} />
+      ) : alerts.length === 0 ? (
         <EmptyState
           icon={<Bell className="h-5 w-5" aria-hidden="true" />}
           title="All caught up"
@@ -2136,7 +2207,9 @@ function CampusChatApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <CampusChatApp />
+      <Suspense fallback={<AppBootSkeleton />}>
+        <CampusChatApp />
+      </Suspense>
     </ErrorBoundary>
   );
 }

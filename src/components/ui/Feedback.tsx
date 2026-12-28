@@ -76,7 +76,7 @@ export function Skeleton({ className = '' }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className={`animate-pulse rounded-[var(--radius-sm)] bg-[var(--fill-tertiary)] ${className}`.trim()}
+      className={`skeleton-shimmer rounded-[var(--radius-sm)] bg-[var(--fill-tertiary)] ${className}`.trim()}
     />
   );
 }

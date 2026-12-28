@@ -718,3 +718,40 @@ mark.search-highlight {
     animation: none;
   }
 }
+
+
+/* ---------- Loading feedback & motion-safe skeletons ---------- */
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(100deg, var(--fill-tertiary) 20%, color-mix(in srgb, var(--label) 9%, transparent) 38%, var(--fill-tertiary) 56%);
+  background-size: 220% 100%;
+  animation: skeletonSweep 1.35s ease-in-out infinite;
+}
+
+@keyframes skeletonSweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@keyframes loadingProgress {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(360%); }
+}
+
+.animate-loading-progress {
+  animation: loadingProgress 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer,
+  .animate-loading-progress {
+    animation: none !important;
+    background: var(--fill-tertiary);
+  }
+  .animate-sheet,
+  .animate-popup,
+  .animate-msg {
+    animation-duration: 1ms !important;
+  }
+}
