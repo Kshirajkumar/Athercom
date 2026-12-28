@@ -1003,7 +1003,7 @@ export async function startTruthDare(chatId: string, playerIds: string[], order:
   const result = await apiRequest<{ id: string }>('/api/truth-or-dare/start', {
     method: 'POST', body: JSON.stringify({ chatId, playerIds, order }),
   });
-  notifyTopic(`truth-dare:${chatId}`);
+  notifyTopic('truth_dare');
   return result.id;
 }
 export async function chooseTruthDare(sessionId: string, kind: 'truth' | 'dare'): Promise<void> {
