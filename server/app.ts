@@ -2470,19 +2470,18 @@ export function createApiApp() {
     }
     try {
       const result = await getPool().query(
-        "UPDATE truth_dare_sessions SET phase = 'answer', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 RETURNING chat_id AS \"chatId\", current_uid AS \"selectedUid\", asker_uid AS \"askerUid\", current_kind AS kind, round_number AS \"roundNumber\", player_order AS \"playerOrder\"",
-        [sessionId, me.uid]
+        "WITH updated AS (UPDATE truth_dare_sessions SET phase = 'answer', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 RETURNING current_uid, asker_uid, current_kind, round_number, player_order) INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) SELECT $3, $1, round_number, current_uid, asker_uid, current_kind, $4, '' FROM updated RETURNING session_id",
+        [sessionId, me.uid, newId('tdturn'), prompt]
       );
       if (!result.rowCount) {
         res.status(409).json({ error: 'Only the assigned asker can submit this prompt.' });
         return;
       }
-      const s = result.rows[0];
-      await getPool().query(
-        "INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) VALUES ($1,$2,$3,$4,$5,$6,$7,'') ON CONFLICT (session_id, round_number) DO UPDATE SET prompt = EXCLUDED.prompt, kind = EXCLUDED.kind",
-        [newId('tdturn'), sessionId, s.roundNumber, s.selectedUid, s.askerUid, s.kind, prompt]
+      const players = await getPool().query(
+        'SELECT player_order AS \"playerOrder\" FROM truth_dare_sessions WHERE id = $1',
+        [sessionId]
       );
-      broadcastTopicUpdate('truth_dare', s.playerOrder);
+      broadcastTopicUpdate('truth_dare', players.rows[0]?.playerOrder ?? []);
       res.json({ ok: true });
     } catch (err) {
       console.error('Truth or Dare prompt failed:', err);
