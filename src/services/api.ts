@@ -375,12 +375,16 @@ export async function signInEmailPass(
       const jwt = await neonSignInEmail(email, password);
       return await exchangeNeonJwtForSession(jwt);
     } catch (neonErr) {
-      // Allow seamless migration for legacy Postgres password users when Neon Auth doesn't have them yet
+      // Only attempt legacy-account migration when Neon explicitly reports that
+      // the identity is absent. Never hide network, CORS, origin, or bad-password
+      // failures behind a second authentication system.
+      const message = neonErr instanceof Error ? neonErr.message : String(neonErr);
+      if (!/user[_ ]not found|account[_ ]not found|no account|not registered/i.test(message)) {
+        throw neonErr;
+      }
       const fallback = await apiRequest<AuthSuccessResponse>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
-      }).catch(() => {
-        throw neonErr;
       });
       inMemoryToken = fallback.token;
       fallback.user = await syncDeviceE2eeKey(fallback.user);
