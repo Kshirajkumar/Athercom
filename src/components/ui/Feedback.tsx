@@ -96,7 +96,13 @@ export interface DialogProps {
 export function Dialog({ open, title, description, onClose, children }: DialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const titleId = useId();
+
+  // Keep the latest close handler without restarting the focus-management effect.
+  // Parent renders (including visualViewport changes when the mobile keyboard opens)
+  // must never run the cleanup and restore focus away from the active input.
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -112,7 +118,7 @@ export function Dialog({ open, title, description, onClose, children }: DialogPr
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && panelRef.current) {
@@ -144,7 +150,7 @@ export function Dialog({ open, title, description, onClose, children }: DialogPr
       window.removeEventListener('keydown', onKeyDown);
       previousFocusRef.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -159,7 +165,7 @@ export function Dialog({ open, title, description, onClose, children }: DialogPr
       <div
         ref={panelRef}
         tabIndex={-1}
-        className="glass-sheet animate-sheet flex max-h-[86vh] w-full max-w-[420px] flex-col gap-4 overflow-y-auto rounded-[var(--radius-lg)] p-5 sm:p-6 outline-none"
+        className="glass-sheet animate-sheet flex max-h-[min(86dvh,calc(var(--app-height,100dvh)-24px))] w-full max-w-[420px] flex-col gap-4 overflow-y-auto rounded-[var(--radius-lg)] p-5 sm:p-6 outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
