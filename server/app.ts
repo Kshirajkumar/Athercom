@@ -2310,6 +2310,276 @@ export function createApiApp() {
     }
   });
 
+  // ---------- Live Truth or Dare ----------
+
+  async function isTruthDareChatMember(chatId: string, uid: string): Promise<boolean> {
+    const result = await getPool().query(
+      'SELECT 1 FROM chat_members WHERE chat_id = $1 AND uid = $2 LIMIT 1',
+      [chatId, uid]
+    );
+    return result.rowCount > 0;
+  }
+
+  app.get('/api/truth-or-dare/chat/:chatId', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '').slice(0, 160);
+    try {
+      if (!(await isTruthDareChatMember(chatId, me.uid))) {
+        res.status(403).json({ error: 'You are not a member of this conversation.' });
+        return;
+      }
+      const sessionResult = await getPool().query(
+        "SELECT id, chat_id AS \"chatId\", host_uid AS \"hostUid\", status, player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", phase, current_kind AS \"currentKind\", round_number AS \"roundNumber\", updated_at AS \"updatedAt\" FROM truth_dare_sessions WHERE chat_id = $1 AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
+        [chatId]
+      );
+      const session = sessionResult.rows[0] ?? null;
+      if (!session) {
+        res.json({ session: null, history: [] });
+        return;
+      }
+      const historyResult = await getPool().query(
+        "SELECT id, round_number AS \"roundNumber\", selected_uid AS \"selectedUid\", asker_uid AS \"askerUid\", kind, prompt, answer, completed_at AS \"completedAt\" FROM truth_dare_turns WHERE session_id = $1 ORDER BY round_number DESC LIMIT 12",
+        [session.id]
+      );
+      const history = historyResult.rows.map((turn: Record<string, unknown>) => {
+        const involved = turn.askerUid === me.uid || turn.selectedUid === me.uid;
+        return {
+          id: turn.id,
+          roundNumber: turn.roundNumber,
+          selectedUid: turn.selectedUid,
+          askerUid: turn.askerUid,
+          kind: turn.kind,
+          prompt: involved || turn.kind === 'dare' ? turn.prompt : 'Private truth completed',
+          answer: involved || turn.kind === 'dare' ? turn.answer : '',
+          private: turn.kind === 'truth',
+          completedAt: turn.completedAt,
+        };
+      });
+      const currentTurn = historyResult.rows.find((turn: Record<string, unknown>) =>
+        turn.roundNumber === session.roundNumber
+      );
+      const canSeeCurrentPrompt = Boolean(currentTurn && (
+        currentTurn.askerUid === me.uid || currentTurn.selectedUid === me.uid || currentTurn.kind === 'dare'
+      ));
+      res.json({
+        session,
+        history,
+        currentPrompt: canSeeCurrentPrompt ? currentTurn?.prompt : null,
+        currentAnswer: canSeeCurrentPrompt ? currentTurn?.answer : null,
+      });
+    } catch (err) {
+      console.error('Truth or Dare state failed:', err);
+      res.status(500).json({ error: 'Could not load the game.' });
+    }
+  });
+
+  app.post('/api/truth-or-dare/start', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const body = req.body as { chatId?: string; playerIds?: string[]; order?: string };
+    const chatId = typeof body.chatId === 'string' ? body.chatId.slice(0, 160) : '';
+    const playerIds = Array.isArray(body.playerIds)
+      ? Array.from(new Set(body.playerIds.filter((id): id is string => typeof id === 'string').slice(0, 40)))
+      : [];
+    if (!chatId || playerIds.length < 2 || playerIds.length > 40 || !playerIds.includes(me.uid)) {
+      res.status(400).json({ error: 'Choose at least two players, including yourself.' });
+      return;
+    }
+    if (body.order !== 'clockwise' && body.order !== 'random') {
+      res.status(400).json({ error: 'Choose a valid turn order.' });
+      return;
+    }
+    const client = await getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const memberRows = await client.query(
+        'SELECT uid FROM chat_members WHERE chat_id = $1 AND uid = ANY($2::text[])',
+        [chatId, playerIds]
+      );
+      if (memberRows.rowCount !== playerIds.length) {
+        await client.query('ROLLBACK');
+        res.status(403).json({ error: 'Every player must belong to this conversation.' });
+        return;
+      }
+      const existing = await client.query(
+        "SELECT id FROM truth_dare_sessions WHERE chat_id = $1 AND status = 'active' FOR UPDATE",
+        [chatId]
+      );
+      if (existing.rowCount) {
+        await client.query('ROLLBACK');
+        res.status(409).json({ error: 'A Truth or Dare game is already active in this chat.' });
+        return;
+      }
+      const order = [...playerIds];
+      if (body.order === 'random') {
+        for (let i = order.length - 1; i > 0; i -= 1) {
+          const j = crypto.randomInt(i + 1);
+          [order[i], order[j]] = [order[j], order[i]];
+        }
+      }
+      const id = newId('td');
+      const currentUid = order[0];
+      const askerUid = order[1 % order.length];
+      await client.query(
+        "INSERT INTO truth_dare_sessions (id, chat_id, host_uid, status, player_order, current_index, current_uid, asker_uid, phase, round_number) VALUES ($1,$2,$3,'active',$4::jsonb,0,$5,$6,'choose',1)",
+        [id, chatId, me.uid, JSON.stringify(order), currentUid, askerUid]
+      );
+      await client.query('COMMIT');
+      broadcastTopicUpdate('truth_dare', order);
+      res.status(201).json({ id });
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('Truth or Dare start failed:', err);
+      res.status(500).json({ error: 'Could not start the game.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/truth-or-dare/:sessionId/choice', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const sessionId = String(req.params.sessionId || '').slice(0, 160);
+    const kind = req.body?.kind;
+    if (kind !== 'truth' && kind !== 'dare') {
+      res.status(400).json({ error: 'Choose Truth or Dare.' });
+      return;
+    }
+    try {
+      const result = await getPool().query(
+        "UPDATE truth_dare_sessions SET current_kind = $3, phase = 'prompt', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'choose' AND current_uid = $2 RETURNING chat_id AS \"chatId\", player_order AS \"playerOrder\"",
+        [sessionId, me.uid, kind]
+      );
+      if (!result.rowCount) {
+        res.status(409).json({ error: 'It is not your turn, or this round has already moved on.' });
+        return;
+      }
+      broadcastTopicUpdate('truth_dare', result.rows[0].playerOrder);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Truth or Dare choice failed:', err);
+      res.status(500).json({ error: 'Could not save your choice.' });
+    }
+  });
+
+  app.post('/api/truth-or-dare/:sessionId/prompt', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const sessionId = String(req.params.sessionId || '').slice(0, 160);
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 300) : '';
+    if (prompt.length < 2) {
+      res.status(400).json({ error: 'Write a question or a safe dare first.' });
+      return;
+    }
+    try {
+      const result = await getPool().query(
+        "UPDATE truth_dare_sessions SET phase = 'answer', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 RETURNING chat_id AS \"chatId\", current_uid AS \"selectedUid\", asker_uid AS \"askerUid\", current_kind AS kind, round_number AS \"roundNumber\", player_order AS \"playerOrder\"",
+        [sessionId, me.uid]
+      );
+      if (!result.rowCount) {
+        res.status(409).json({ error: 'Only the assigned asker can submit this prompt.' });
+        return;
+      }
+      const s = result.rows[0];
+      await getPool().query(
+        "INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) VALUES ($1,$2,$3,$4,$5,$6,$7,'') ON CONFLICT (session_id, round_number) DO UPDATE SET prompt = EXCLUDED.prompt, kind = EXCLUDED.kind",
+        [newId('tdturn'), sessionId, s.roundNumber, s.selectedUid, s.askerUid, s.kind, prompt]
+      );
+      broadcastTopicUpdate('truth_dare', s.playerOrder);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Truth or Dare prompt failed:', err);
+      res.status(500).json({ error: 'Could not send the prompt.' });
+    }
+  });
+
+  app.post('/api/truth-or-dare/:sessionId/answer', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const sessionId = String(req.params.sessionId || '').slice(0, 160);
+    const answer = typeof req.body?.answer === 'string' ? req.body.answer.trim().slice(0, 500) : '';
+    if (answer.length < 1) {
+      res.status(400).json({ error: 'Add your answer before submitting.' });
+      return;
+    }
+    const client = await getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const rows = await client.query(
+        "SELECT chat_id AS \"chatId\", player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", round_number AS \"roundNumber\" FROM truth_dare_sessions WHERE id = $1 AND status = 'active' AND phase = 'answer' FOR UPDATE",
+        [sessionId]
+      );
+      const s = rows.rows[0];
+      if (!s || s.currentUid !== me.uid) {
+        await client.query('ROLLBACK');
+        res.status(403).json({ error: 'Only the selected player can submit this answer.' });
+        return;
+      }
+      const updated = await client.query(
+        "UPDATE truth_dare_turns SET answer = $3, completed_at = NOW() WHERE session_id = $1 AND round_number = $2 RETURNING id",
+        [sessionId, s.roundNumber, answer]
+      );
+      if (!updated.rowCount) {
+        await client.query('ROLLBACK');
+        res.status(409).json({ error: 'The prompt is not ready yet.' });
+        return;
+      }
+      const order = s.playerOrder as string[];
+      const nextIndex = (Number(s.currentIndex) + 1) % order.length;
+      const nextUid = order[nextIndex];
+      const askerUid = order[(nextIndex + 1) % order.length];
+      await client.query(
+        "UPDATE truth_dare_sessions SET current_index = $2, current_uid = $3, asker_uid = $4, phase = 'choose', current_kind = NULL, round_number = round_number + 1, updated_at = NOW() WHERE id = $1",
+        [sessionId, nextIndex, nextUid, askerUid]
+      );
+      await client.query('COMMIT');
+      broadcastTopicUpdate('truth_dare', order);
+      res.json({ ok: true });
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('Truth or Dare answer failed:', err);
+      res.status(500).json({ error: 'Could not submit your answer.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/truth-or-dare/:sessionId/skip', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const sessionId = String(req.params.sessionId || '').slice(0, 160);
+    try {
+      const rows = await getPool().query(
+        "UPDATE truth_dare_sessions SET current_index = (current_index + 1) % jsonb_array_length(player_order), current_uid = player_order ->> ((current_index + 1) % jsonb_array_length(player_order)), asker_uid = player_order ->> ((current_index + 2) % jsonb_array_length(player_order)), phase = 'choose', current_kind = NULL, round_number = round_number + 1, updated_at = NOW() WHERE id = $1 AND status = 'active' AND (current_uid = $2 OR host_uid = $2) RETURNING player_order AS \"playerOrder\"",
+        [sessionId, me.uid]
+      );
+      if (!rows.rowCount) {
+        res.status(403).json({ error: 'Only the selected player or host can skip this round.' });
+        return;
+      }
+      broadcastTopicUpdate('truth_dare', rows.rows[0].playerOrder);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Truth or Dare skip failed:', err);
+      res.status(500).json({ error: 'Could not skip this round.' });
+    }
+  });
+
+  app.post('/api/truth-or-dare/:sessionId/end', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const sessionId = String(req.params.sessionId || '').slice(0, 160);
+    try {
+      const rows = await getPool().query(
+        "UPDATE truth_dare_sessions SET status = 'finished', updated_at = NOW() WHERE id = $1 AND host_uid = $2 AND status = 'active' RETURNING player_order AS \"playerOrder\"",
+        [sessionId, me.uid]
+      );
+      if (!rows.rowCount) {
+        res.status(403).json({ error: 'Only the host can end this game.' });
+        return;
+      }
+      broadcastTopicUpdate('truth_dare', rows.rows[0].playerOrder);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Truth or Dare end failed:', err);
+      res.status(500).json({ error: 'Could not end the game.' });
+    }
+  });
+
   // ---------- Starter Rooms & Events Seed ----------
   app.post('/api/starter-seed', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
