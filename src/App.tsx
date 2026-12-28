@@ -1611,6 +1611,7 @@ function CampusChatApp() {
       return (
         <LiveConversation
           chat={activeChat}
+              games={games}
           me={me}
           peerPublicKeyJwk={activePeerKey}
           soundEnabled={settings.soundsAndMotion}
@@ -1832,6 +1833,7 @@ function CampusChatApp() {
           {['chats', 'contacts'].includes(activeScreen) && activeChat ? (
             <LiveConversation
               chat={activeChat}
+              games={games}
               me={me}
               peerPublicKeyJwk={activePeerKey}
               soundEnabled={settings.soundsAndMotion}
