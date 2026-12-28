@@ -278,7 +278,9 @@ export async function verifyNeonAuthJwt(token: string): Promise<VerifiedNeonAuth
       typeof payload.name === 'string' && payload.name.trim().length > 0
         ? payload.name.trim().slice(0, 60)
         : rawEmail.split('@')[0] || 'Student';
-    const emailVerified = payload.email_verified === true || payload.emailVerified === true;
+    const emailVerified =
+      payload.email_verified === true || payload.email_verified === 'true' ||
+      payload.emailVerified === true || payload.emailVerified === 'true';
 
     return {
       uid,
