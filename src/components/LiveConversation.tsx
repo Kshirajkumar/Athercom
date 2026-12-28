@@ -153,6 +153,7 @@ export function LiveConversation({
 
   useEffect(() => {
     setReactions(loadReactions(chat.id));
+    setPendingMessages([]);
     setReplyTarget(null);
     setContextMsg(null);
     seenMessageIdsRef.current = null;
@@ -192,7 +193,7 @@ export function LiveConversation({
       unsubMsgs();
       unsubMembers();
     };
-  }, [chat.id]);
+  }, [chat.id, chat.name, me.uid, notificationPermission]);
 
   useEffect(() => {
     if (activePanel === 'none' && !contextMsg) return;
