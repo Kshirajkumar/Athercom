@@ -2338,7 +2338,7 @@ export function createApiApp() {
         return;
       }
       const historyResult = await getPool().query(
-        "SELECT id, round_number AS \"roundNumber\", selected_uid AS \"selectedUid\", asker_uid AS \"askerUid\", kind, prompt, answer, completed_at AS \"completedAt\" FROM truth_dare_turns WHERE session_id = $1 ORDER BY round_number DESC LIMIT 12",
+        "SELECT id, round_number AS \"roundNumber\", selected_uid AS \"selectedUid\", asker_uid AS \"askerUid\", kind, prompt, answer, completed_at AS \"completedAt\" FROM truth_dare_turns WHERE session_id = $1 AND answer <> '' ORDER BY round_number DESC LIMIT 12",
         [session.id]
       );
       const history = historyResult.rows.map((turn: Record<string, unknown>) => {
@@ -2355,9 +2355,11 @@ export function createApiApp() {
           completedAt: turn.completedAt,
         };
       });
-      const currentTurn = historyResult.rows.find((turn: Record<string, unknown>) =>
-        turn.roundNumber === session.roundNumber
+      const currentResult = await getPool().query(
+        'SELECT round_number AS \"roundNumber\", selected_uid AS \"selectedUid\", asker_uid AS \"askerUid\", kind, prompt, answer FROM truth_dare_turns WHERE session_id = $1 AND round_number = $2 LIMIT 1',
+        [session.id, session.roundNumber]
       );
+      const currentTurn = currentResult.rows[0];
       const canSeeCurrentPrompt = Boolean(currentTurn && (
         currentTurn.askerUid === me.uid || currentTurn.selectedUid === me.uid || currentTurn.kind === 'dare'
       ));
