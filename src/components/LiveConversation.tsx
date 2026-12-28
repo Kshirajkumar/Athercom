@@ -504,7 +504,7 @@ export function LiveConversation({
             <Button
               variant="ghost"
               size="icon"
-              onClick={onOpenSearch
+              onClick={onOpenSearch}
               aria-label="Search messages"
               className="!rounded-full"
             >
