@@ -41,11 +41,15 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
   const offsetPct = computeSlidingThumbOffset(activeIdx, NAV_ITEMS.length);
 
   return (
-    <nav
-      aria-label="Main navigation"
-      className="glass-floating fixed start-[max(10px,env(safe-area-inset-left))] end-[max(10px,env(safe-area-inset-right))] bottom-[max(10px,env(safe-area-inset-bottom))] z-30 mx-auto h-[62px] max-w-[440px] rounded-full p-1 lg:hidden"
-    >
-      <div className="relative grid h-full w-full grid-cols-5">
+    <>
+      <div className="fixed bottom-[max(82px,calc(env(safe-area-inset-bottom)+78px))] end-4 z-30 lg:hidden">
+        <PWAInstallButton compact />
+      </div>
+      <nav
+        aria-label="Main navigation"
+        className="glass-floating fixed start-[max(10px,env(safe-area-inset-left))] end-[max(10px,env(safe-area-inset-right))] bottom-[max(10px,env(safe-area-inset-bottom))] z-30 mx-auto h-[62px] max-w-[440px] rounded-full p-1 lg:hidden"
+      >
+        <div className="relative grid h-full w-full grid-cols-5">
         {/* Sliding Liquid Glass active lens */}
         <span
           aria-hidden="true"
@@ -80,8 +84,9 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
             </button>
           );
         })}
-      </div>
-    </nav>
+        </div>
+      </nav>
+    </>
   );
 }
 
