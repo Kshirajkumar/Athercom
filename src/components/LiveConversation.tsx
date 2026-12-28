@@ -208,7 +208,8 @@ function InlineHighCardGame({ gameId, game, me, soundEnabled }: {
           return (
             <div key={player.uid || 'opponent'} className="flex flex-col items-center gap-1.5 rounded-xl border border-[var(--separator)] bg-[var(--fill-tertiary)] p-2">
               <span className="max-w-full truncate text-[11px] font-semibold text-[var(--label-secondary)]">{player.name}{player.uid === me.uid ? ' · You' : ''}</span>
-              <div className={`grid h-[76px] w-[54px] place-items-center rounded-lg border border-slate-300 bg-white text-[22px] font-black shadow-sm ${suitColor(shown)}`}>
+              <div key={`${player.uid}:${cardLabel(shown)}:${board.round}`}
+                className={`card-reveal grid h-[76px] w-[54px] place-items-center rounded-lg border border-slate-300 bg-white text-[22px] font-black shadow-sm ${suitColor(shown)}`}>
                 {rankLabel(shown)}
               </div>
               <span className="font-mono-tabular text-[12px] font-bold text-[var(--label)]">{board.scores[player.uid] ?? 0} wins</span>
