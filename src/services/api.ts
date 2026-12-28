@@ -849,6 +849,11 @@ export function subscribeToRoomMessages(
   );
 }
 
+export async function joinRoomDb(roomId: string): Promise<void> {
+  await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
+  notifyTopic('rooms');
+}
+
 export async function sendRoomMessageDb(roomId: string, text: string): Promise<void> {
   await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
     method: 'POST',
