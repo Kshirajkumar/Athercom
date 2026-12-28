@@ -127,7 +127,24 @@ export async function neonSignUpEmail(
   if (res?.error) {
     throw new Error(res.error.message || 'Could not create Neon Auth account.');
   }
-  const token = await auth.getJWTToken();
+  let token: string | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      token = await auth.getJWTToken();
+      if (token) break;
+    } catch {
+      // Ignore transient JWT fetch error
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (!token) {
+    try {
+      await auth.adapter.signIn.email({ email, password });
+      token = await auth.getJWTToken();
+    } catch {
+      // Fall through
+    }
+  }
   if (!token) {
     throw new Error('Account created, but could not obtain Neon Auth JWT.');
   }
