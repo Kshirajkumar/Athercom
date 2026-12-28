@@ -141,7 +141,7 @@ export interface DbEvent {
 
 export interface DbGameSession {
   id: string;
-  type: 'tictactoe' | 'connect4' | 'chess';
+  type: 'tictactoe' | 'connect4' | 'chess' | 'highcard';
   chatId?: string;
   creatorId: string;
   creatorName: string;
@@ -929,7 +929,7 @@ export function subscribeToGames(onData: (games: DbGameSession[]) => void): Unsu
 }
 
 export async function createMultiplayerGameDb(
-  type: 'tictactoe' | 'connect4' | 'chess',
+  type: 'tictactoe' | 'connect4' | 'chess' | 'highcard',
   initialBoard: string,
   chatId?: string
 ): Promise<string> {
@@ -943,6 +943,11 @@ export async function createMultiplayerGameDb(
 
 export async function joinMultiplayerGameDb(gameId: string): Promise<void> {
   await apiRequest(`/api/games/${encodeURIComponent(gameId)}/join`, { method: 'POST' });
+  notifyTopic('games');
+}
+
+export async function drawHighCardDb(gameId: string): Promise<void> {
+  await apiRequest(`/api/games/${encodeURIComponent(gameId)}/draw-card`, { method: 'POST' });
   notifyTopic('games');
 }
 
