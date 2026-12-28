@@ -27,7 +27,6 @@ import {
   softDeleteMessageDb,
   subscribeToChatMembers,
   subscribeToMessages,
-  subscribeToGames,
   joinMultiplayerGameDb,
   drawHighCardDb,
   togglePinMessageDb,
@@ -68,6 +67,7 @@ const CUSTOM_EMOJIS = ['🙂', '🔥', '🎉', '👏', '❤️', '✨', '🚀', 
 
 interface LiveConversationProps {
   chat: DbChat;
+  games: DbGameSession[];
   me: DbUserPublic;
   peerPublicKeyJwk: string | null;
   soundEnabled: boolean;
@@ -137,16 +137,12 @@ function cardLabel(card?: HighCardValue): string {
 
 function InlineHighCardGame({ gameId, me, soundEnabled }: {
   gameId: string;
+  game: DbGameSession | null;
   me: DbUserPublic;
   soundEnabled: boolean;
 }) {
-  const [game, setGame] = useState<DbGameSession | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => subscribeToGames((items) => {
-    setGame(items.find((item) => item.id === gameId) ?? null);
-  }), [gameId]);
 
   const board = game ? readHighCardState(game.boardState) : null;
   const isCreator = game?.creatorId === me.uid;
@@ -249,6 +245,7 @@ function InlineHighCardGame({ gameId, me, soundEnabled }: {
 
 export function LiveConversation({
   chat,
+  games,
   me,
   peerPublicKeyJwk,
   soundEnabled,
@@ -742,7 +739,7 @@ export function LiveConversation({
               if (msg.inviteGameType === 'highcard') {
                 return (
                   <div key={msg.id} className={`my-1.5 flex w-full ${isMe ? 'justify-end' : 'justify-start'}`}>
-                    <InlineHighCardGame gameId={msg.inviteGameId} me={me} soundEnabled={soundEnabled} />
+                    <InlineHighCardGame gameId={msg.inviteGameId} game={games.find((item) => item.id === msg.inviteGameId) ?? null} me={me} soundEnabled={soundEnabled} />
                   </div>
                 );
               }
