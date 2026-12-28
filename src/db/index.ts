@@ -254,6 +254,39 @@ CREATE TABLE IF NOT EXISTS games (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS truth_dare_sessions (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  host_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'active',
+  player_order JSONB NOT NULL,
+  current_index INTEGER NOT NULL DEFAULT 0,
+  current_uid TEXT NOT NULL,
+  asker_uid TEXT NOT NULL,
+  phase TEXT NOT NULL DEFAULT 'choose',
+  current_kind TEXT,
+  round_number INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS truth_dare_sessions_chat_status_idx
+  ON truth_dare_sessions(chat_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS truth_dare_turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES truth_dare_sessions(id) ON DELETE CASCADE,
+  round_number INTEGER NOT NULL,
+  selected_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  asker_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  answer TEXT NOT NULL DEFAULT '',
+  completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(session_id, round_number)
+);
+CREATE INDEX IF NOT EXISTS truth_dare_turns_session_round_idx
+  ON truth_dare_turns(session_id, round_number DESC);
+
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
@@ -261,6 +294,24 @@ BEGIN
     REVOKE ALL ON users FROM authenticated;
     GRANT SELECT (uid, name, username, username_lower, mode, status, avatar_glyph, theme_color, public_key_jwk, online, updated_at) ON users TO authenticated;
     GRANT SELECT, INSERT, UPDATE, DELETE ON user_private, contacts, chats, chat_members, messages, rooms, room_messages, events, event_rsvps, alerts, games TO authenticated;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON truth_dare_sessions, truth_dare_turns TO authenticated;
+
+    ALTER TABLE truth_dare_sessions ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE truth_dare_turns ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS cc_truth_dare_sessions_member ON truth_dare_sessions;
+    CREATE POLICY cc_truth_dare_sessions_member ON truth_dare_sessions FOR ALL TO authenticated
+      USING (EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = truth_dare_sessions.chat_id AND cm.uid = auth.user_id()::text))
+      WITH CHECK (EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = truth_dare_sessions.chat_id AND cm.uid = auth.user_id()::text));
+    DROP POLICY IF EXISTS cc_truth_dare_turns_participant ON truth_dare_turns;
+    CREATE POLICY cc_truth_dare_turns_participant ON truth_dare_turns FOR SELECT TO authenticated
+      USING (EXISTS (
+        SELECT 1 FROM truth_dare_sessions s
+        WHERE s.id = truth_dare_turns.session_id
+          AND EXISTS (SELECT 1 FROM chat_members cm WHERE cm.chat_id = s.chat_id AND cm.uid = auth.user_id()::text)
+      ));
+    DROP POLICY IF EXISTS cc_truth_dare_turns_insert_participant ON truth_dare_turns;
+    CREATE POLICY cc_truth_dare_turns_insert_participant ON truth_dare_turns FOR INSERT TO authenticated
+      WITH CHECK (selected_uid = auth.user_id()::text OR asker_uid = auth.user_id()::text);
 
     ALTER TABLE user_private ENABLE ROW LEVEL SECURITY;
     ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;
