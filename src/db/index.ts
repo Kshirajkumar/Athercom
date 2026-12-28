@@ -212,6 +212,16 @@ CREATE TABLE IF NOT EXISTS rooms (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (room_id, uid)
+);
+CREATE INDEX IF NOT EXISTS room_members_uid_idx ON room_members (uid);
+
 CREATE TABLE IF NOT EXISTS room_messages (
   id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
