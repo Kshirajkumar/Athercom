@@ -813,3 +813,11 @@ mark.search-highlight {
 @media (prefers-reduced-motion: reduce) {
   .boot-logo-wrap { animation: none; }
 }
+
+@keyframes cardReveal {
+  0% { opacity: 0; transform: perspective(420px) rotateY(-82deg) translateY(5px) scale(.92); }
+  72% { opacity: 1; transform: perspective(420px) rotateY(8deg) translateY(0) scale(1.025); }
+  100% { opacity: 1; transform: perspective(420px) rotateY(0) scale(1); }
+}
+.card-reveal { animation: cardReveal 360ms cubic-bezier(.2,.75,.25,1) both; transform-origin: center; }
+@media (prefers-reduced-motion: reduce) { .card-reveal { animation: none; } }
