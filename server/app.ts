@@ -2172,7 +2172,11 @@ export function createApiApp() {
         // deck, score, or pre-drawn cards as authoritative state.
         boardState: type === 'highcard'
           ? JSON.stringify({ round: 1, draws: {}, scores: {} })
-          : initialBoard.slice(0, 400),
+          : type === 'tictactoe'
+            ? '---------'
+            : type === 'connect4'
+              ? Array(6).fill('-------').join('|')
+              : initialBoard.slice(0, 400),
       });
       broadcastTopicUpdate('games');
       res.status(201).json({ id });
