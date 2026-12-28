@@ -23,6 +23,8 @@ export function LiveRoomStage({ room, me, soundEnabled, onBack }: LiveRoomStageP
   const [draft, setDraft] = useState('');
   const [elapsed, setElapsed] = useState(room.positionSec || 0);
   const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     setElapsed(room.positionSec || 0);
@@ -39,16 +41,30 @@ export function LiveRoomStage({ room, me, soundEnabled, onBack }: LiveRoomStageP
   }, [room.isPlaying]);
 
   const handleTogglePlay = async () => {
-    await updateRoomPlaybackDb(room.id, !room.isPlaying, elapsed);
-    playUiSound('toggle', soundEnabled);
+    setActionError(null);
+    try {
+      await updateRoomPlaybackDb(room.id, !room.isPlaying, elapsed);
+      playUiSound('toggle', soundEnabled);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Playback update failed.');
+    }
   };
 
   const handleSend = async (e: FormEvent) => {
     e.preventDefault();
-    if (!draft.trim()) return;
-    await sendRoomMessageDb(room.id, draft.trim());
-    setDraft('');
-    playUiSound('send', soundEnabled);
+    const message = draft.trim();
+    if (!message || sending) return;
+    setActionError(null);
+    setSending(true);
+    try {
+      await sendRoomMessageDb(room.id, message);
+      setDraft('');
+      playUiSound('send', soundEnabled);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Message could not be sent.');
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -148,6 +164,7 @@ export function LiveRoomStage({ room, me, soundEnabled, onBack }: LiveRoomStageP
           <div className="flex h-11 shrink-0 items-center border-b border-white/10 px-4 text-[12px] font-semibold tracking-[0.04em] uppercase text-white/60">
             Room chat
           </div>
+          {actionError && <div role="alert" className="mx-3 mt-3 rounded-xl border border-red-400/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-200">{actionError}</div>}
           <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-4">
             {messages.length === 0 ? (
               <div className="m-auto text-center text-[13.5px] text-white/60">
@@ -191,7 +208,7 @@ export function LiveRoomStage({ room, me, soundEnabled, onBack }: LiveRoomStageP
             />
             <button
               type="submit"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || sending}
               aria-label="Send room message"
               className="btn-prominent grid h-10 w-10 shrink-0 place-items-center rounded-full cursor-pointer"
             >
