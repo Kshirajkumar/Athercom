@@ -89,7 +89,7 @@ export function ludoApplyMove(state: LudoState, token: number): LudoMoveResult {
     currentPlayer: won || keepTurn ? player : (player + 1) % state.playerCount,
     lastRoll: null,
     winner: won ? player : null,
-    consecutiveSixes: 0,
+    consecutiveSixes: roll === 6 ? state.consecutiveSixes : 0,
   };
   return {
     state: nextState,
