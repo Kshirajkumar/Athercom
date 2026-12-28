@@ -953,14 +953,11 @@ export async function drawHighCardDb(gameId: string): Promise<void> {
 
 export async function submitGameMoveDb(
   gameId: string,
-  boardState: string,
-  nextTurnUid: string,
-  status: 'active' | 'finished',
-  winnerUid?: string
+  action: { index: number } | { column: number }
 ): Promise<void> {
   await apiRequest(`/api/games/${encodeURIComponent(gameId)}/move`, {
     method: 'POST',
-    body: JSON.stringify({ boardState, nextTurnUid, status, winnerUid }),
+    body: JSON.stringify({ action }),
   });
   notifyTopic('games');
 }
