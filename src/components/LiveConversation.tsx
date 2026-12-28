@@ -470,6 +470,7 @@ export function LiveConversation({
         chat={chat}
         me={me}
         members={members}
+        peerPublicKeyJwk={peerPublicKeyJwk}
         onClose={() => setTruthOrDareOpen(false)}
       />
     );
