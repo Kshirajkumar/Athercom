@@ -20,6 +20,26 @@ const endpoints: RuntimeNeonEndpoints = {
     .replace(/\/+$/, ''),
 };
 
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (error && typeof error === 'object') {
+    const candidate = error as { message?: unknown; error?: { message?: unknown } };
+    if (typeof candidate.message === 'string') return candidate.message;
+    if (typeof candidate.error?.message === 'string') return candidate.error.message;
+  }
+  return '';
+}
+
+function normalizeNeonAuthError(error: unknown, fallback: string): Error {
+  const message = getErrorMessage(error);
+  if (/failed to fetch|networkerror|load failed|fetch failed/i.test(message)) {
+    return new Error(
+      'Cannot reach Neon Auth from this deployment. Check the deployed site origin, Neon Auth trusted domains, and browser network connectivity, then retry.'
+    );
+  }
+  return new Error(message || fallback);
+}
+
 function buildNeonAuth(url: string) {
   return createInternalNeonAuth(url, {
     adapter: BetterAuthReactAdapter(),
@@ -103,87 +123,110 @@ export async function neonGetJwtToken(): Promise<string | null> {
 }
 
 export async function neonSignInEmail(email: string, password: string): Promise<string> {
+  const client = getNeonDataApi();
   const auth = getNeonAuth();
-  if (!auth) throw new Error('Neon Auth is not configured.');
-  const res = await auth.adapter.signIn.email({ email, password });
-  if (res?.error) {
-    throw new Error(res.error.message || 'Incorrect email or password.');
+  if (!client || !auth) throw new Error('Neon Auth is not configured. Check the public Auth and Data API URLs.');
+
+  try {
+    await client.auth.signIn.email({ email: email.trim().toLowerCase(), password });
+    const token = await auth.getJWTToken();
+    if (!token) throw new Error('Sign-in succeeded, but Neon Auth did not return a session token.');
+    return token;
+  } catch (error) {
+    throw normalizeNeonAuthError(error, 'Sign-in failed. Please check your credentials and try again.');
   }
-  const token = await auth.getJWTToken();
-  if (!token) {
-    throw new Error('Signed in, but could not obtain Neon Auth JWT.');
-  }
-  return token;
 }
 
 export async function neonSignUpEmail(
   email: string,
   password: string,
   name: string
-): Promise<string> {
-  const auth = getNeonAuth();
-  if (!auth) throw new Error('Neon Auth is not configured.');
-  const res = await auth.adapter.signUp.email({ email, password, name });
-  if (res?.error) {
-    const msg = res.error.message || '';
-    if (!msg.toLowerCase().includes('already') && !msg.toLowerCase().includes('exist')) {
-      throw new Error(msg || 'Could not create Neon Auth account.');
-    }
-  }
-  let token: string | null = null;
+): Promise<void> {
+  const client = getNeonDataApi();
+  if (!client) throw new Error('Neon Auth or Data API is not configured. Check the public Auth and Data API URLs.');
+
+  const normalizedEmail = email.trim().toLowerCase();
   try {
-    await auth.adapter.signIn.email({ email, password });
-  } catch {
-    // Ignore if already signed in
-  }
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      token = await auth.getJWTToken();
-      if (token) break;
-    } catch {
-      // Retry
+    // Use the public SDK auth API. The internal adapter is reserved for
+    // session/JWT integration and is not the supported sign-up surface.
+    await client.auth.signUp.email({
+      email: normalizedEmail,
+      password,
+      name: name.trim(),
+    });
+  } catch (error) {
+    const message = getErrorMessage(error);
+    if (!/already|exist|registered|user_exists|email_taken/i.test(message)) {
+      throw normalizeNeonAuthError(error, 'Account creation failed. Please try again.');
     }
-    await new Promise((r) => setTimeout(r, 600));
+
+    // Existing unverified accounts can request another verification OTP.
+    try {
+      await client.auth.emailOtp.sendVerificationOtp({
+        email: normalizedEmail,
+        type: 'email-verification',
+      });
+    } catch (resendError) {
+      throw normalizeNeonAuthError(
+        resendError,
+        'This email may already have an account. Try signing in or request a new verification code.'
+      );
+    }
   }
-  if (!token) {
-    throw new Error('Account created in Neon Auth. Please click Log In to sign in with your email and password.');
+}
+
+export async function neonVerifyEmailOtp(
+  email: string,
+  otp: string,
+  password: string
+): Promise<string> {
+  const client = getNeonDataApi();
+  if (!client) throw new Error('Neon Auth or Data API is not configured.');
+
+  // Email OTP methods are exposed on the public Neon SDK client's auth namespace,
+  // not on createInternalNeonAuth(). Calling auth.emailOtp on the internal
+  // Better Auth adapter causes "Cannot read properties of undefined".
+  const result = await client.auth.emailOtp.verifyEmail({ email, otp });
+  if (result?.error) {
+    throw new Error(result.error.message || 'The verification code is invalid or expired.');
   }
-  return token;
+
+  // Verification completes first; password sign-in then establishes the app session.
+  return neonSignInEmail(email, password);
+}
+
+export async function neonResendEmailVerification(email: string): Promise<void> {
+  const client = getNeonDataApi();
+  if (!client) throw new Error('Neon Auth or Data API is not configured.');
+  const result = await client.auth.emailOtp.sendVerificationOtp({
+    email,
+    type: 'email-verification',
+  });
+  if (result?.error) {
+    throw new Error(result.error.message || 'Could not resend the verification code.');
+  }
 }
 
 export async function neonSignInWithGoogle(): Promise<void> {
-  const auth = getNeonAuth();
-  if (!auth) throw new Error('Neon Auth is not configured.');
+  const client = getNeonDataApi();
+  if (!client) throw new Error('Neon Auth is not configured.');
   const callbackURL =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}${window.location.search}`
       : undefined;
-  const res = await auth.adapter.signIn.social({
-    provider: 'google',
-    callbackURL,
-  });
-  if (res && typeof res === 'object' && 'error' in res && res.error) {
-    const msg =
-      typeof (res.error as { message?: string }).message === 'string'
-        ? (res.error as { message: string }).message
-        : 'Google sign-in could not be started.';
-    throw new Error(msg);
-  }
-  const maybeData =
-    res && typeof res === 'object' && 'data' in res
-      ? (res.data as { url?: string; redirect?: boolean } | null)
-      : null;
-  if (maybeData?.url && typeof window !== 'undefined') {
-    window.location.assign(maybeData.url);
+  try {
+    await client.auth.signIn.social({ provider: 'google', callbackURL });
+  } catch (error) {
+    throw normalizeNeonAuthError(error, 'Google sign-in could not be started.');
   }
 }
 
 export async function neonSignOut(): Promise<void> {
-  const auth = getNeonAuth();
-  if (!auth) return;
+  const client = getNeonDataApi();
+  if (!client) return;
   try {
-    await auth.adapter.signOut();
+    await client.auth.signOut();
   } catch {
-    // Clear local session regardless
+    // Local app state is cleared by the caller even if remote sign-out fails.
   }
 }

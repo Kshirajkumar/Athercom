@@ -11,8 +11,10 @@ interface LiveSignInProps {
   inviteHint?: string | null;
   googleClientId?: string | null;
   neonAuthEnabled?: boolean;
-  onEmailSignIn: (email: string, password: string) => void;
-  onEmailSignUp: (email: string, password: string, displayName: string) => void;
+  onEmailSignIn: (email: string, password: string) => Promise<void>;
+  onEmailSignUp: (email: string, password: string, displayName: string) => Promise<void>;
+  onEmailVerify: (email: string, otp: string, password: string) => Promise<void>;
+  onEmailResend: (email: string) => Promise<void>;
   onGoogleCredential?: (credential: string) => void;
   onNeonGoogleSignIn?: () => void;
   onToggleTheme: () => void;
@@ -45,6 +47,8 @@ export function LiveSignInScreen({
   neonAuthEnabled = false,
   onEmailSignIn,
   onEmailSignUp,
+  onEmailVerify,
+  onEmailResend,
   onGoogleCredential,
   onNeonGoogleSignIn,
   onToggleTheme,
@@ -116,44 +120,33 @@ export function LiveSignInScreen({
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const nextErrors: { name?: string; email?: string; password?: string } = {};
-    if (mode === 'signup' && name.trim().length < 2) {
-      nextErrors.name = 'Enter your display name (at least 2 characters).';
-    }
-    if (!validateEmail(email)) {
-      nextErrors.email = 'Enter a valid email address.';
-    }
-    if (password.length < 6) {
-      nextErrors.password = 'Password must be at least 6 characters.';
-    }
+    if (mode === 'signup' && name.trim().length < 2) nextErrors.name = 'Enter your display name (at least 2 characters).';
+    if (!validateEmail(email)) nextErrors.email = 'Enter a valid email address.';
+    if (password.length < 6) nextErrors.password = 'Password must be at least 6 characters.';
     if (nextErrors.name || nextErrors.email || nextErrors.password) {
       setFieldErrors(nextErrors);
-      const firstId = nextErrors.name
-        ? 'auth-name'
-        : nextErrors.email
-        ? 'auth-email'
-        : 'auth-password';
+      const firstId = nextErrors.name ? 'auth-name' : nextErrors.email ? 'auth-email' : 'auth-password';
       document.getElementById(firstId)?.focus();
       return;
     }
     setFieldErrors({});
     setPendingEmail(email.trim());
-    if (mode === 'signup') {
-      onEmailSignUp(email.trim(), password, name.trim());
-      setStep('verify');
-      setVerifyNotice(`Verification code sent to ${email.trim()}. Please enter your 6-digit OTP code below.`);
-    } else {
-      try {
-        onEmailSignIn(email.trim(), password);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg.toLowerCase().includes('verify') || msg.toLowerCase().includes('otp')) {
-          setPendingEmail(email.trim());
-          setStep('verify');
-          setVerifyNotice(`Email verification required for ${email.trim()}. Enter your verification code.`);
-        }
+    try {
+      if (mode === 'signup') {
+        await onEmailSignUp(email.trim(), password, name.trim());
+        setStep('verify');
+        setVerifyNotice(`A verification code has been sent to ${email.trim()}. Enter the 6-digit code to finish creating your account.`);
+      } else {
+        await onEmailSignIn(email.trim(), password);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (/verify|unverified|otp/i.test(message)) {
+        setStep('verify');
+        setVerifyNotice(`Email verification is required for ${email.trim()}. Enter the 6-digit code sent to your email.`);
       }
     }
   };
@@ -293,14 +286,18 @@ export function LiveSignInScreen({
 
             {step === 'verify' ? (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  if (otpCode.trim().length < 4) {
-                    setFieldErrors({ otp: 'Enter a valid verification code.' });
+                  if (!/^\d{6}$/.test(otpCode.trim())) {
+                    setFieldErrors({ otp: 'Enter the 6-digit verification code.' });
                     return;
                   }
                   setFieldErrors({});
-                  onEmailSignIn(pendingEmail, password);
+                  try {
+                    await onEmailVerify(pendingEmail, otpCode.trim(), password);
+                  } catch {
+                    // The parent displays the verification error.
+                  }
                 }}
                 className="flex flex-col gap-3.5"
               >
@@ -318,10 +315,21 @@ export function LiveSignInScreen({
                   }}
                 />
 
+                {verifyNotice && <p className="m-0 text-sm text-[var(--label-secondary)]">{verifyNotice}</p>}
                 {error && <Alert tone="danger">{error}</Alert>}
 
                 <Button type="submit" variant="primary" size="lg" fullWidth loading={busy}>
-                  Verify and Continue
+                  Verify email and continue
+                </Button>
+                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={async () => {
+                  try {
+                    await onEmailResend(pendingEmail);
+                    setVerifyNotice(`A new verification code was sent to ${pendingEmail}.`);
+                  } catch {
+                    // The parent displays the delivery error.
+                  }
+                }}>
+                  Resend verification code
                 </Button>
 
                 <Button
