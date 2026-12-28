@@ -2237,7 +2237,11 @@ export function createApiApp() {
         creatorName: me.name.slice(0, 60),
         status: 'waiting',
         turnUid: me.uid,
-        boardState: initialBoard.slice(0, 400),
+        // Card-game state is initialized by the server; never accept a client-supplied
+        // deck, score, or pre-drawn cards as authoritative state.
+        boardState: type === 'highcard'
+          ? JSON.stringify({ round: 1, draws: {}, scores: {} })
+          : initialBoard.slice(0, 400),
       });
       broadcastTopicUpdate('games');
       res.status(201).json({ id });
