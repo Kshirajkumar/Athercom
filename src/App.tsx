@@ -136,6 +136,58 @@ function ListLoadingSkeleton({ rows = 5 }: { rows?: number }) {
   );
 }
 
+function PageLoadingSkeleton({ screen }: { screen: ScreenId }) {
+  if (screen === 'chat' || screen === 'group' || screen === 'watch' || screen === 'live') {
+    return (
+      <div className="flex h-full min-h-0 flex-col p-4" role="status" aria-label="Loading conversation">
+        <div className="mb-5 flex items-center gap-3 border-b border-[var(--separator)] pb-4">
+          <Skeleton className="h-10 w-10 rounded-full" />
+          <div className="flex flex-1 flex-col gap-2"><Skeleton className="h-3.5 w-32" /><Skeleton className="h-3 w-20" /></div>
+          <Skeleton className="h-8 w-8 rounded-full" /><Skeleton className="h-8 w-8 rounded-full" />
+        </div>
+        <div className="flex flex-1 flex-col justify-end gap-4 pb-4">
+          <div className="flex justify-start"><Skeleton className="h-14 w-[62%] rounded-2xl" /></div>
+          <div className="flex justify-end"><Skeleton className="h-16 w-[70%] rounded-2xl" /></div>
+          <div className="flex justify-start"><Skeleton className="h-12 w-[48%] rounded-2xl" /></div>
+        </div>
+        <Skeleton className="h-12 w-full rounded-full" />
+      </div>
+    );
+  }
+  if (screen === 'games') {
+    return (
+      <div className="flex h-full flex-col gap-4 p-4" role="status" aria-label="Loading games">
+        <Skeleton className="h-8 w-32" />
+        <Skeleton className="h-24 w-full rounded-2xl" />
+        <div className="grid grid-cols-2 gap-3">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-32 rounded-2xl" />)}</div>
+      </div>
+    );
+  }
+  if (screen === 'profile' || screen === 'settings') {
+    return (
+      <div className="flex h-full flex-col gap-4 p-4" role="status" aria-label={screen === 'profile' ? 'Loading profile' : 'Loading settings'}>
+        <Skeleton className="h-8 w-36" />
+        <div className="flex items-center gap-3 rounded-2xl border border-[var(--separator)] p-4"><Skeleton className="h-14 w-14 rounded-full" /><div className="flex flex-1 flex-col gap-2"><Skeleton className="h-4 w-36" /><Skeleton className="h-3 w-24" /></div></div>
+        {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-16 w-full rounded-xl" />)}
+      </div>
+    );
+  }
+  if (screen === 'search') {
+    return (
+      <div className="flex h-full flex-col gap-4 p-4" role="status" aria-label="Loading search">
+        <Skeleton className="h-8 w-28" /><Skeleton className="h-12 w-full rounded-xl" />
+        {Array.from({ length: 5 }, (_, i) => <div key={i} className="flex items-center gap-3"><Skeleton className="h-10 w-10 rounded-full" /><div className="flex flex-1 flex-col gap-2"><Skeleton className="h-3.5 w-2/5" /><Skeleton className="h-3 w-4/5" /></div></div>)}
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-full flex-col gap-3 p-4" role="status" aria-label="Loading page">
+      <Skeleton className="h-8 w-36" />
+      {Array.from({ length: 6 }, (_, i) => <div key={i} className="flex items-center gap-3 rounded-xl border border-[var(--separator)] p-3"><Skeleton className="h-11 w-11 rounded-xl" /><div className="flex flex-1 flex-col gap-2"><Skeleton className="h-3.5 w-1/2" /><Skeleton className="h-3 w-4/5" /></div></div>)}
+    </div>
+  );
+}
+
 function AppBootSkeleton() {
   return (
     <div className="ambient-canvas flex h-full min-h-0 w-full items-center justify-center p-5">
@@ -1675,7 +1727,7 @@ function CampusChatApp() {
             : 'pb-[max(80px,calc(70px+env(safe-area-inset-bottom)))]'
         }`}
       >
-        <div className="min-h-0 flex-1 overflow-x-hidden">{renderDetailContent(false)}</div>
+        <div className="min-h-0 flex-1 overflow-x-hidden"><Suspense fallback={<PageLoadingSkeleton screen={activeScreen} />}>{renderDetailContent(false)}</Suspense></div>
         {!isMobileSubView && !keyboardOpen && (
           <BottomNav activeTab={activeTab} onSelectTab={handleSelectTab} />
         )}
@@ -1819,7 +1871,7 @@ function CampusChatApp() {
               onBack={() => setActiveScreen('rooms')}
             />
           ) : (
-            renderDetailContent(true)
+            <Suspense fallback={<PageLoadingSkeleton screen={activeScreen} />}>{renderDetailContent(true)}</Suspense>
           )}
         </main>
       </div>
