@@ -2317,7 +2317,7 @@ export function createApiApp() {
       'SELECT 1 FROM chat_members WHERE chat_id = $1 AND uid = $2 LIMIT 1',
       [chatId, uid]
     );
-    return result.rowCount > 0;
+    return (result.rowCount ?? 0) > 0;
   }
 
   app.get('/api/truth-or-dare/chat/:chatId', requireAuth, async (req: AuthedRequest, res) => {
