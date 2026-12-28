@@ -208,7 +208,7 @@ function InlineHighCardGame({ gameId, me, soundEnabled }: {
         {[{ uid: game.creatorId, name: game.creatorName }, { uid: game.opponentId || '', name: game.opponentName || 'Waiting for player' }].map((player) => {
           const card = lastCards[player.uid];
           const currentCard = board.draws[player.uid];
-          const shown = card ?? currentCard;
+          const shown = currentCard ?? card;
           return (
             <div key={player.uid || 'opponent'} className="flex flex-col items-center gap-1.5 rounded-xl border border-[var(--separator)] bg-[var(--fill-tertiary)] p-2">
               <span className="max-w-full truncate text-[11px] font-semibold text-[var(--label-secondary)]">{player.name}{player.uid === me.uid ? ' · You' : ''}</span>
@@ -223,7 +223,7 @@ function InlineHighCardGame({ gameId, me, soundEnabled }: {
 
       <div className="text-center text-[11.5px] text-[var(--label-secondary)]">
         {game.status === 'waiting' ? (isCreator ? 'Waiting for someone in this chat to join.' : 'A player has invited this chat to a card duel.') :
-          game.status === 'finished' ? (game.winnerUid === me.uid ? 'You won the duel.' : game.winnerUid ? `${game.winnerUid === game.creatorId ? game.creatorName : game.opponentName} won the duel.` : 'The match ended.') :
+          game.status === 'finished' ? (game.winnerUid === 'draw' ? 'The duel ended in a tie.' : game.winnerUid === me.uid ? 'You won the duel.' : game.winnerUid ? `${game.winnerUid === game.creatorId ? game.creatorName : game.opponentName} won the duel.` : 'The match ended.') :
           !isPlayer ? 'You are watching this match.' :
           isMyTurn ? 'Your turn. Draw one card.' : `Waiting for ${otherName || 'the other player'}.`}
       </div>
