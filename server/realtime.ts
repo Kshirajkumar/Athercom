@@ -1,7 +1,7 @@
 import type http from 'node:http';
 import { createRealtime, type SealedLiveQuery } from '@neon/realtime/server';
 import { drizzleAdapter } from '@neon/realtime-drizzle';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { WebSocket, WebSocketServer } from 'ws';
 import { getDatabaseUrl, getDb } from '../src/db/index.ts';
 import { alerts, chatMembers, chats, games, messages, roomMessages, rooms } from '../src/db/schema.ts';
@@ -68,7 +68,7 @@ export async function sealRealtimeTopicQuery(opts: {
       // Seal the user's memberships in chats so client refreshes whenever their chat list changes
       const q = db
         .select({
-          chatId: chatMembers.chatId,
+          chatId: sql`${chatMembers.chatId} as "chatId"`,
           uid: chatMembers.uid,
           role: chatMembers.role,
           muted: chatMembers.muted,
@@ -90,15 +90,15 @@ export async function sealRealtimeTopicQuery(opts: {
       const q = db
         .select({
           id: messages.id,
-          chatId: messages.chatId,
-          senderId: messages.senderId,
-          senderName: messages.senderName,
-          senderInitial: messages.senderInitial,
+          chatId: sql`${messages.chatId} as "chatId"`,
+          senderId: sql`${messages.senderId} as "senderId"`,
+          senderName: sql`${messages.senderName} as "senderName"`,
+          senderInitial: sql`${messages.senderInitial} as "senderInitial"`,
           kind: messages.kind,
           text: messages.text,
           deleted: messages.deleted,
           pinned: messages.pinned,
-          createdAt: messages.createdAt,
+          createdAt: sql`${messages.createdAt} as "createdAt"`,
         })
         .from(messages)
         .where(eq(messages.chatId, opts.targetId))
@@ -110,15 +110,15 @@ export async function sealRealtimeTopicQuery(opts: {
       const q = db
         .select({
           id: alerts.id,
-          recipientUid: alerts.recipientUid,
-          fromUid: alerts.fromUid,
-          fromName: alerts.fromName,
-          fromInitial: alerts.fromInitial,
+          recipientUid: sql`${alerts.recipientUid} as "recipientUid"`,
+          fromUid: sql`${alerts.fromUid} as "fromUid"`,
+          fromName: sql`${alerts.fromName} as "fromName"`,
+          fromInitial: sql`${alerts.fromInitial} as "fromInitial"`,
           text: alerts.text,
           read: alerts.read,
-          targetScreen: alerts.targetScreen,
-          targetId: alerts.targetId,
-          createdAt: alerts.createdAt,
+          targetScreen: sql`${alerts.targetScreen} as "targetScreen"`,
+          targetId: sql`${alerts.targetId} as "targetId"`,
+          createdAt: sql`${alerts.createdAt} as "createdAt"`,
         })
         .from(alerts)
         .where(eq(alerts.recipientUid, opts.uid))
@@ -132,12 +132,17 @@ export async function sealRealtimeTopicQuery(opts: {
           id: games.id,
           type: games.type,
           status: games.status,
-          turnUid: games.turnUid,
-          boardState: games.boardState,
-          winnerUid: games.winnerUid,
-          updatedAt: games.updatedAt,
+          turnUid: sql`${games.turnUid} as "turnUid"`,
+          boardState: sql`${games.boardState} as "boardState"`,
+          winnerUid: sql`${games.winnerUid} as "winnerUid"`,
+          updatedAt: sql`${games.updatedAt} as "updatedAt"`,
         })
         .from(games)
+        .where(or(
+          eq(games.creatorId, opts.uid),
+          eq(games.opponentId, opts.uid),
+          inArray(games.chatId, db.select({ chatId: chatMembers.chatId }).from(chatMembers).where(eq(chatMembers.uid, opts.uid)))
+        ))
         .orderBy(desc(games.updatedAt))
         .limit(25);
       return rt.seal({ query: q as never });
@@ -148,9 +153,9 @@ export async function sealRealtimeTopicQuery(opts: {
           id: rooms.id,
           title: rooms.title,
           kind: rooms.kind,
-          isPlaying: rooms.isPlaying,
-          positionSec: rooms.positionSec,
-          updatedAt: rooms.updatedAt,
+          isPlaying: sql`${rooms.isPlaying} as "isPlaying"`,
+          positionSec: sql`${rooms.positionSec} as "positionSec"`,
+          updatedAt: sql`${rooms.updatedAt} as "updatedAt"`,
         })
         .from(rooms)
         .orderBy(desc(rooms.createdAt))
@@ -162,11 +167,11 @@ export async function sealRealtimeTopicQuery(opts: {
       const q = db
         .select({
           id: roomMessages.id,
-          roomId: roomMessages.roomId,
-          senderId: roomMessages.senderId,
-          senderName: roomMessages.senderName,
+          roomId: sql`${roomMessages.roomId} as "roomId"`,
+          senderId: sql`${roomMessages.senderId} as "senderId"`,
+          senderName: sql`${roomMessages.senderName} as "senderName"`,
           text: roomMessages.text,
-          createdAt: roomMessages.createdAt,
+          createdAt: sql`${roomMessages.createdAt} as "createdAt"`,
         })
         .from(roomMessages)
         .where(eq(roomMessages.roomId, opts.targetId))
