@@ -302,10 +302,10 @@ BEGIN
     CREATE OR REPLACE FUNCTION public.cc_is_chat_member(p_chat_id text)
     RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = public, pg_temp
-    AS $
+    AS $fn$
       SELECT EXISTS (SELECT 1 FROM public.chat_members cm
         WHERE cm.chat_id = p_chat_id AND cm.uid = auth.user_id()::text)
-    $;
+    $fn$;
     REVOKE ALL ON FUNCTION public.cc_is_chat_member(text) FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION public.cc_is_chat_member(text) TO authenticated;
 
