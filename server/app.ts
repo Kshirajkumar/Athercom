@@ -1206,12 +1206,35 @@ export function createApiApp() {
         .where(inArray(chats.id, ids))
         .orderBy(desc(chats.lastMessageAt))
         .limit(40);
-      res.json({
-        chats: chatRows.map((c) => ({
+
+      // Direct-chat names are viewer-relative. The chats row stores the peer's
+      // name from the creator's perspective, so returning c.name unchanged
+      // makes the other participant see the creator's name in every DM.
+      const memberRows = await db
+        .select({
+          chatId: chatMembers.chatId,
+          uid: chatMembers.uid,
+          name: chatMembers.name,
+          initial: chatMembers.initial,
+        })
+        .from(chatMembers)
+        .where(inArray(chatMembers.chatId, chatRows.map((chat) => chat.id)));
+
+      const membersByChat = new Map<string, typeof memberRows>();
+      for (const member of memberRows) {
+        const existing = membersByChat.get(member.chatId) ?? [];
+        existing.push(member);
+        membersByChat.set(member.chatId, existing);
+      }
+
+      const visibleChats = chatRows.map((c) => {
+        const members = membersByChat.get(c.id) ?? [];
+        const peer = c.type === 'direct' ? members.find((member) => member.uid !== me.uid) : undefined;
+        return {
           id: c.id,
           type: c.type,
-          name: c.name,
-          initial: c.initial,
+          name: peer?.name || c.name,
+          initial: peer?.initial || c.initial,
           ownerId: c.ownerId,
           memberIds: c.memberIds,
           lastMessageText: c.lastMessageText,
@@ -1221,8 +1244,22 @@ export function createApiApp() {
           announcementSummary: c.announcementSummary ?? undefined,
           announcementDetails: c.announcementDetails ?? undefined,
           e2eeEnabled: c.e2eeEnabled,
-        })),
+        };
       });
+
+      // Defensive de-duplication: a user should never see the same direct
+      // participant twice if legacy rows were created with different IDs.
+      const seenDirectPeers = new Set<string>();
+      const dedupedChats = visibleChats.filter((chat) => {
+        if (chat.type !== 'direct') return true;
+        const peerId = chat.memberIds.find((uid) => uid !== me.uid);
+        if (!peerId) return true;
+        if (seenDirectPeers.has(peerId)) return false;
+        seenDirectPeers.add(peerId);
+        return true;
+      });
+
+      res.json({ chats: dedupedChats });
     } catch (err) {
       console.error('Chats list failed:', err);
       res.status(500).json({ error: 'Could not load chats.' });
