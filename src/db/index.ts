@@ -15,6 +15,21 @@ export function isDatabaseConfigured(): boolean {
   return getDatabaseUrl().length > 0;
 }
 
+function normalizeSslMode(connectionString: string): string {
+  try {
+    const parsed = new URL(connectionString);
+    const sslMode = parsed.searchParams.get('sslmode')?.toLowerCase();
+    // Preserve the current pg-connection-string secure behaviour explicitly and
+    // avoid the deprecation warning before pg v9 changes these mode semantics.
+    if (sslMode && ['prefer', 'require', 'verify-ca'].includes(sslMode)) {
+      parsed.searchParams.set('sslmode', 'verify-full');
+    }
+    return parsed.toString();
+  } catch {
+    return connectionString;
+  }
+}
+
 function shouldUseSsl(connectionString: string): boolean | { rejectUnauthorized: boolean } {
   const lower = connectionString.toLowerCase();
   if (
@@ -24,11 +39,13 @@ function shouldUseSsl(connectionString: string): boolean | { rejectUnauthorized:
   ) {
     return false;
   }
-  return { rejectUnauthorized: false };
+  // Verify the Neon server certificate instead of accepting any TLS certificate.
+  return { rejectUnauthorized: true };
 }
 
 export function getPool(): Pool {
-  const connectionString = getDatabaseUrl();
+  const rawConnectionString = getDatabaseUrl();
+  const connectionString = normalizeSslMode(rawConnectionString);
   if (!connectionString) {
     throw new Error(
       'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.'
