@@ -63,7 +63,6 @@ export function LiveMultiplayerGame({
       if (!isMyTurn || board[idx] || result.winner || busy) return;
       setBusy(true);
       try {
-        const mark: 'X' | 'O' = isCreator ? 'X' : 'O';
         await submitGameMoveDb(game.id, { index: idx });
         playUiSound('tap', soundEnabled);
       } finally {
