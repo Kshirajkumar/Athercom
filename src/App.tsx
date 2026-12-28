@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Calendar,
@@ -66,15 +66,17 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveSignInScreen } from './components/LiveAuthScreens';
 import { UsernameScreen } from './components/AuthScreens';
 import { BottomNav, DesktopSidebar } from './components/BottomNav';
-import { LiveConversation } from './components/LiveConversation';
-import { LiveGroupInfo } from './components/LiveGroupInfo';
-import { LiveMultiplayerGame } from './components/LiveMultiplayerGame';
-import { LiveRoomStage } from './components/LiveRoomStage';
-import { GamesScreen } from './components/GamesScreen';
-import { SearchScreen } from './components/SearchScreen';
-import { ProfileScreen, SettingsScreen } from './components/UtilityScreens';
-import { QrContactsHub, type QrHubTab } from './components/QrContactsHub';
-import { ScannedProfileDialog } from './components/ScannedProfileDialog';
+const LiveConversation = lazy(() => import('./components/LiveConversation').then((m) => ({ default: m.LiveConversation })));
+const LiveGroupInfo = lazy(() => import('./components/LiveGroupInfo').then((m) => ({ default: m.LiveGroupInfo })));
+const LiveMultiplayerGame = lazy(() => import('./components/LiveMultiplayerGame').then((m) => ({ default: m.LiveMultiplayerGame })));
+const LiveRoomStage = lazy(() => import('./components/LiveRoomStage').then((m) => ({ default: m.LiveRoomStage })));
+const GamesScreen = lazy(() => import('./components/GamesScreen').then((m) => ({ default: m.GamesScreen })));
+const SearchScreen = lazy(() => import('./components/SearchScreen').then((m) => ({ default: m.SearchScreen })));
+const ProfileScreen = lazy(() => import('./components/UtilityScreens').then((m) => ({ default: m.ProfileScreen })));
+const SettingsScreen = lazy(() => import('./components/UtilityScreens').then((m) => ({ default: m.SettingsScreen })));
+import type { QrHubTab } from './components/QrContactsHub';
+const QrContactsHub = lazy(() => import('./components/QrContactsHub').then((m) => ({ default: m.QrContactsHub })));
+const ScannedProfileDialog = lazy(() => import('./components/ScannedProfileDialog').then((m) => ({ default: m.ScannedProfileDialog })));
 import { DetailPageLayout } from './components/layout/PageShell';
 import {
   Alert,
@@ -2205,7 +2207,9 @@ function CampusChatApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <CampusChatApp />
+      <Suspense fallback={<AppBootSkeleton />}>
+        <CampusChatApp />
+      </Suspense>
     </ErrorBoundary>
   );
 }
