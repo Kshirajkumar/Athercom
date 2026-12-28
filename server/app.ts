@@ -1449,6 +1449,10 @@ export function createApiApp() {
         res.status(403).json({ error: 'Forbidden.' });
         return;
       }
+      if (!['owner', 'admin'].includes(myMem[0].role)) {
+        res.status(403).json({ error: 'Only group owners and admins can add members.' });
+        return;
+      }
       const chatRows = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
       if (chatRows.length === 0 || chatRows[0].type !== 'group') {
         res.status(400).json({ error: 'Members can only be added to group chats.' });
@@ -1969,22 +1973,28 @@ export function createApiApp() {
     }
   });
 
-  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req, res) => {
+  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
     const roomId = String(req.params.roomId || '');
     const { isPlaying, positionSec } = req.body as { isPlaying?: boolean; positionSec?: number };
-    if (typeof isPlaying !== 'boolean') {
+    if (typeof isPlaying !== 'boolean' || (positionSec !== undefined && (!Number.isFinite(positionSec) || positionSec < 0))) {
       res.status(400).json({ error: 'Invalid playback payload.' });
       return;
     }
     try {
-      await getDb()
+      const updated = await getDb()
         .update(rooms)
         .set({
           isPlaying,
           positionSec: Math.max(0, Math.round(Number(positionSec ?? 0))),
           updatedAt: new Date(),
         })
-        .where(eq(rooms.id, roomId));
+        .where(and(eq(rooms.id, roomId), eq(rooms.hostId, me.uid)))
+        .returning({ id: rooms.id });
+      if (updated.length === 0) {
+        res.status(403).json({ error: 'Only the room host can control playback, or the room no longer exists.' });
+        return;
+      }
       broadcastTopicUpdate('rooms');
       res.json({ ok: true });
     } catch (err) {
