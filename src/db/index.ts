@@ -315,9 +315,16 @@ BEGIN
     DROP POLICY IF EXISTS cc_truth_dare_turns_participant ON truth_dare_turns;
     CREATE POLICY cc_truth_dare_turns_participant ON truth_dare_turns FOR SELECT TO authenticated
       USING (
-        kind = 'dare'
-        OR asker_uid = auth.user_id()::text
-        OR selected_uid = auth.user_id()::text
+        EXISTS (
+          SELECT 1 FROM truth_dare_sessions s
+          WHERE s.id = truth_dare_turns.session_id
+            AND public.cc_is_chat_member(s.chat_id)
+        )
+        AND (
+          kind = 'dare'
+          OR asker_uid = auth.user_id()::text
+          OR selected_uid = auth.user_id()::text
+        )
       );
 
     ALTER TABLE user_private ENABLE ROW LEVEL SECURITY;
