@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
   Calendar,
@@ -17,7 +16,6 @@ import {
   Sun,
   UserPlus,
 } from 'lucide-react';
-import { auth, testConnection } from './firebase/config';
 import {
   addMembersToGroupDb,
   claimAndSetUsername,
@@ -27,22 +25,22 @@ import {
   createRoomDb,
   deleteContactDb,
   deleteUserAccountData,
-  ensureUserDocs,
+  fetchSessionState,
   getOrCreateDirectChat,
   getPublicUser,
-  getUserEventRsvps,
+  leaveGroupChatDb,
   listPublicDirectory,
   lookupUserByUsername,
   markAlertReadDb,
   markAllAlertsReadDb,
-  resendVerificationEmail,
   saveContact,
   seedStarterRoomsAndEvents,
   sendChatMessageDb,
   signInEmailPass,
-  signInWithGooglePopup,
-  signOutFirebase,
+  signInWithGoogleCredential,
+  signOutSession,
   signUpEmailPass,
+  startNeonGoogleSignIn,
   subscribeToAlerts,
   subscribeToChats,
   subscribeToContacts,
@@ -53,6 +51,7 @@ import {
   toggleEventRsvpDb,
   updatePrivateSettingsDb,
   updatePublicProfileDb,
+  type AuthSuccessResponse,
   type DbAlert,
   type DbChat,
   type DbContact,
@@ -60,7 +59,7 @@ import {
   type DbGameSession,
   type DbRoom,
   type DbUserPublic,
-} from './firebase/service';
+} from './services/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveSignInScreen } from './components/LiveAuthScreens';
 import { UsernameScreen } from './components/AuthScreens';
@@ -105,7 +104,6 @@ import {
   buildProfileInviteUrl,
   buildTelegramInviteUrl,
   buildWhatsAppInviteUrl,
-  formatAuthError,
   PENDING_INVITE_KEY,
   readPendingInviteFromUrl,
   validatePhoneNumber,
@@ -154,13 +152,13 @@ function writeStoredMood(mood: MoodId) {
 function CampusChatApp() {
   const { keyboardOpen } = useAppViewport();
   const [authReady, setAuthReady] = useState(false);
-  const [fbUser, setFbUser] = useState<User | null>(null);
   const [me, setMe] = useState<DbUserPublic | null>(null);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  const [neonAuthEnabled, setNeonAuthEnabled] = useState(false);
   const [myPhone, setMyPhone] = useState('');
   const [needsUsernameOnboarding, setNeedsUsernameOnboarding] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [verifySent, setVerifySent] = useState(false);
 
   const [mood, setMood] = useState<MoodId>(() => readStoredMood());
   const [settings, setSettings] = useState<AppSettings>(() => ({
@@ -259,9 +257,8 @@ function CampusChatApp() {
     }
   }, []);
 
-  // Startup Firestore connection validation + network listeners
+  // Startup network listeners
   useEffect(() => {
-    testConnection();
     const goOn = () => setOnline(true);
     const goOff = () => setOnline(false);
     window.addEventListener('online', goOn);
@@ -272,60 +269,76 @@ function CampusChatApp() {
     };
   }, []);
 
-  // Auth Readiness Gate
+  const applyAuthenticatedSession = async (session: {
+    user: DbUserPublic;
+    settings: AppSettings;
+    phone: string;
+    needsUsernameSetup: boolean;
+  }) => {
+    setMe(session.user);
+    setSettings(session.settings);
+    setMyPhone(session.phone);
+    setNeedsUsernameOnboarding(session.needsUsernameSetup);
+    if (session.needsUsernameSetup) {
+      setActiveScreen('username');
+    }
+    writeStoredThemeMode(session.settings.theme);
+    try {
+      const dir = await listPublicDirectory(session.user.uid);
+      setDirectory(dir);
+    } catch {
+      // Directory loads opportunistically
+    }
+  };
+
+  // Auth Readiness Gate (Neon session cookie / Bearer / Better Auth JWT)
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFbUser(user);
-      if (!user) {
-        setMe(null);
-        setMyPhone('');
-        setNeedsUsernameOnboarding(false);
-        setChats([]);
-        setContacts([]);
-        setAlerts([]);
-        setAuthReady(true);
-        return;
-      }
-      try {
-        const {
-          publicProfile,
-          settings: loadedSettings,
-          phone,
-          needsUsernameSetup,
-        } = await ensureUserDocs(user);
-        setMe(publicProfile);
-        setSettings(loadedSettings);
-        setMyPhone(phone);
-        setNeedsUsernameOnboarding(needsUsernameSetup);
-        if (needsUsernameSetup) {
-          setActiveScreen('username');
+    let active = true;
+    fetchSessionState()
+      .then(async (session) => {
+        if (!active) return;
+        setGoogleClientId(session.googleClientId);
+        setNeonAuthEnabled(Boolean(session.neonAuthUrl));
+        if (!session.authenticated || !session.user || !session.settings) {
+          setMe(null);
+          setMyPhone('');
+          setNeedsUsernameOnboarding(false);
+          setChats([]);
+          setContacts([]);
+          setAlerts([]);
+          return;
         }
-        writeStoredThemeMode(loadedSettings.theme);
-        const dir = await listPublicDirectory(user.uid);
-        setDirectory(dir);
-      } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Profile setup error.');
-      } finally {
-        setAuthReady(true);
-      }
-    });
-    return unsub;
+        await applyAuthenticatedSession({
+          user: session.user,
+          settings: session.settings,
+          phone: session.phone ?? '',
+          needsUsernameSetup: Boolean(session.needsUsernameSetup),
+        });
+      })
+      .catch((err) => {
+        if (active) {
+          setAuthError(err instanceof Error ? err.message : 'Session check failed.');
+        }
+      })
+      .finally(() => {
+        if (active) setAuthReady(true);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Subscribe to live Firestore collections once authenticated
+  // Subscribe to live Neon-backed collections once authenticated
   const uid = me?.uid;
   useEffect(() => {
     if (!authReady || !uid) return;
-    const unsubChats = subscribeToChats(uid, setChats);
-    const unsubContacts = subscribeToContacts(uid, setContacts);
-    const unsubAlerts = subscribeToAlerts(uid, setAlerts);
+    const unsubChats = subscribeToChats(setChats);
+    const unsubContacts = subscribeToContacts(setContacts);
+    const unsubAlerts = subscribeToAlerts(setAlerts);
     const unsubRooms = subscribeToRooms(setRooms);
-    const unsubEvents = subscribeToEvents((evs) => {
+    const unsubEvents = subscribeToEvents(({ events: evs, goingIds }) => {
       setEvents(evs);
-      getUserEventRsvps(
-        evs.map((e) => e.id),
-        uid
-      ).then(setGoingEventIds);
+      setGoingEventIds(goingIds);
     });
     const unsubGames = subscribeToGames(setGames);
     return () => {
@@ -472,7 +485,7 @@ function CampusChatApp() {
     writeStoredThemeMode(nextTheme);
     playUiSound('toggle', settings.soundsAndMotion);
     if (me) {
-      await updatePrivateSettingsDb(me.uid, { theme: nextTheme }).catch(() => {});
+      await updatePrivateSettingsDb({ theme: nextTheme }).catch(() => {});
     }
   };
 
@@ -518,27 +531,42 @@ function CampusChatApp() {
   }
 
   // Signed-out Sign-In screen
-  if (!fbUser || !me) {
+  if (!me) {
+    const handleAuthComplete = async (res: AuthSuccessResponse) => {
+      await applyAuthenticatedSession(res);
+      playUiSound('tap', res.settings.soundsAndMotion);
+    };
+
     return (
       <main className="h-full w-full overflow-y-auto">
         <LiveSignInScreen
           busy={authBusy}
           error={authError}
           inviteHint={inviteHint}
+          googleClientId={googleClientId}
+          neonAuthEnabled={neonAuthEnabled}
           isDark={isDarkNow}
           mood={mood}
           onChangeMood={handleChangeMood}
           onToggleTheme={toggleThemeQuick}
-          onGoogleSignIn={async () => {
+          onNeonGoogleSignIn={async () => {
             setAuthBusy(true);
             setAuthError('');
             try {
-              await signInWithGooglePopup();
-              playUiSound('tap', settings.soundsAndMotion);
+              await startNeonGoogleSignIn();
             } catch (err) {
-              setAuthError(
-                formatAuthError(err, typeof window !== 'undefined' ? window.location.hostname : '')
-              );
+              setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+              setAuthBusy(false);
+            }
+          }}
+          onGoogleCredential={async (credential) => {
+            setAuthBusy(true);
+            setAuthError('');
+            try {
+              const res = await signInWithGoogleCredential(credential);
+              await handleAuthComplete(res);
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
             } finally {
               setAuthBusy(false);
             }
@@ -547,11 +575,10 @@ function CampusChatApp() {
             setAuthBusy(true);
             setAuthError('');
             try {
-              await signInEmailPass(email, password);
+              const res = await signInEmailPass(email, password);
+              await handleAuthComplete(res);
             } catch (err) {
-              setAuthError(
-                formatAuthError(err, typeof window !== 'undefined' ? window.location.hostname : '')
-              );
+              setAuthError(err instanceof Error ? err.message : 'Sign-in failed.');
             } finally {
               setAuthBusy(false);
             }
@@ -560,11 +587,10 @@ function CampusChatApp() {
             setAuthBusy(true);
             setAuthError('');
             try {
-              await signUpEmailPass(email, password, displayName);
+              const res = await signUpEmailPass(email, password, displayName);
+              await handleAuthComplete(res);
             } catch (err) {
-              setAuthError(
-                formatAuthError(err, typeof window !== 'undefined' ? window.location.hostname : '')
-              );
+              setAuthError(err instanceof Error ? err.message : 'Account creation failed.');
             } finally {
               setAuthBusy(false);
             }
@@ -584,7 +610,7 @@ function CampusChatApp() {
           isOnboarding={needsUsernameOnboarding}
           onBack={() => setActiveScreen('chats')}
           onContinue={async (clean) => {
-            const saved = await claimAndSetUsername(me.uid, clean, me.username);
+            const saved = await claimAndSetUsername(clean);
             setMe((prev) =>
               prev ? { ...prev, username: saved, usernameLower: saved.toLowerCase() } : prev
             );
@@ -660,7 +686,7 @@ function CampusChatApp() {
   };
 
   const handleStartDirectChat = async (peer: DbUserPublic) => {
-    const id = await getOrCreateDirectChat(me, peer);
+    const id = await getOrCreateDirectChat(peer);
     setActiveChatId(id);
     setActiveScreen('chat');
     playUiSound('tap', settings.soundsAndMotion);
@@ -671,7 +697,7 @@ function CampusChatApp() {
       gameType === 'tictactoe'
         ? '-,-,-,-,-,-,-,-,-'
         : Array.from({ length: 6 }, () => '-------').join('|');
-    const gameId = await createMultiplayerGameDb(me, gameType, initialBoard, chat.id);
+    const gameId = await createMultiplayerGameDb(gameType, initialBoard, chat.id);
     await sendChatMessageDb({
       chat,
       sender: me,
@@ -693,24 +719,16 @@ function CampusChatApp() {
         if (!check.valid) {
           throw new Error(check.error ?? 'Enter a valid 7 to 15 digit phone number.');
         }
-        await updatePrivateSettingsDb(me.uid, { phone: check.normalized });
+        await updatePrivateSettingsDb({ phone: check.normalized });
         setMyPhone(check.normalized);
       } else {
-        await updatePrivateSettingsDb(me.uid, { phone: '' });
+        await updatePrivateSettingsDb({ phone: '' });
         setMyPhone('');
       }
     }
     if (Object.keys(publicPatch).length > 0) {
-      await updatePublicProfileDb(me.uid, publicPatch, me.username);
-      setMe((prev) =>
-        prev
-          ? {
-              ...prev,
-              ...publicPatch,
-              ...(publicPatch.username ? { usernameLower: publicPatch.username.toLowerCase() } : {}),
-            }
-          : prev
-      );
+      const updatedUser = await updatePublicProfileDb(publicPatch);
+      setMe(updatedUser);
     }
   };
 
@@ -770,7 +788,7 @@ function CampusChatApp() {
     }
     try {
       const peerToSave = foundFriend;
-      await saveContact(me.uid, peerToSave, normalizedPhone || undefined);
+      await saveContact(peerToSave, normalizedPhone || undefined);
       setFriendHandleInput('');
       setFriendPhoneInput('');
       setFoundFriend(null);
@@ -833,13 +851,14 @@ function CampusChatApp() {
           name: contactMatch.name,
           username: contactMatch.username,
           usernameLower: contactMatch.username.toLowerCase(),
+          mode: contactMatch.status || 'Online',
           status: contactMatch.status,
           avatarGlyph: contactMatch.initial,
           themeColor: 'indigo',
         });
       }
     }
-    const id = await createGroupChatDb(me, groupNameInput.trim(), chosen);
+    const id = await createGroupChatDb(groupNameInput.trim(), chosen);
     setGroupNameInput('');
     setSelectedGroupMemberUids(new Set());
     setNewChatOpen(false);
@@ -851,9 +870,7 @@ function CampusChatApp() {
   const isMobileSubView = ['chat', 'group', 'search', 'watch', 'live', 'events', 'alerts', 'settings'].includes(
     activeScreen
   );
-  const showBanner =
-    !online ||
-    (fbUser.providerData.some((p) => p.providerId === 'password') && !fbUser.emailVerified);
+  const showBanner = !online;
 
   // Panel renderers
   const renderChatsPanel = () => (
@@ -1220,7 +1237,7 @@ function CampusChatApp() {
                 onClick={async () => {
                   setSeeding(true);
                   try {
-                    await seedStarterRoomsAndEvents(me);
+                    await seedStarterRoomsAndEvents();
                   } finally {
                     setSeeding(false);
                   }
@@ -1315,7 +1332,7 @@ function CampusChatApp() {
                   size="sm"
                   variant={isGoing ? 'tinted' : 'primary'}
                   onClick={async () => {
-                    await toggleEventRsvpDb(ev.id, me, isGoing);
+                    await toggleEventRsvpDb(ev.id, isGoing);
                     setGoingEventIds((prev) => {
                       const next = new Set(prev);
                       if (isGoing) next.delete(ev.id);
@@ -1349,12 +1366,7 @@ function CampusChatApp() {
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() =>
-                  markAllAlertsReadDb(
-                    me.uid,
-                    alerts.filter((a) => !a.read).map((a) => a.id)
-                  )
-                }
+                onClick={() => markAllAlertsReadDb()}
               >
                 Mark all read
               </Button>
@@ -1376,7 +1388,7 @@ function CampusChatApp() {
               key={a.id}
               type="button"
               onClick={async () => {
-                await markAlertReadDb(me.uid, a.id);
+                await markAlertReadDb(a.id);
                 if (a.targetScreen === 'chat' && a.targetId) {
                   setActiveChatId(a.targetId);
                 }
@@ -1510,19 +1522,31 @@ function CampusChatApp() {
           onBack={() => setActiveScreen('chats')}
           onUpdateSettings={async (patch) => {
             setSettings((prev) => ({ ...prev, ...patch }));
-            await updatePrivateSettingsDb(me.uid, patch);
+            await updatePrivateSettingsDb(patch);
           }}
           onToggleBlock={async (contactId) => {
             const target = contacts.find((c) => c.contactUid === contactId);
             if (!target) return;
-            await toggleBlockContactDb(me.uid, contactId, !target.blocked);
+            await toggleBlockContactDb(contactId, !target.blocked);
           }}
           onLogout={async () => {
-            await signOutFirebase();
+            await signOutSession();
+            setMe(null);
+            setMyPhone('');
+            setNeedsUsernameOnboarding(false);
+            setChats([]);
+            setContacts([]);
+            setAlerts([]);
             setActiveScreen('chats');
           }}
           onDeleteAccount={async () => {
-            await deleteUserAccountData(me.uid);
+            await deleteUserAccountData();
+            setMe(null);
+            setMyPhone('');
+            setNeedsUsernameOnboarding(false);
+            setChats([]);
+            setContacts([]);
+            setAlerts([]);
             setActiveScreen('chats');
           }}
         />
@@ -1533,29 +1557,13 @@ function CampusChatApp() {
 
   return (
     <div className="ambient-canvas flex h-full w-full flex-col overflow-hidden">
-      {/* Subtle offline / email verification top strip */}
+      {/* Subtle offline strip */}
       {showBanner && (
         <div
           role="status"
           className="flex shrink-0 items-center justify-center gap-3 border-b border-[var(--separator)] bg-[var(--warning-soft)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--warning)]"
         >
-          {!online ? (
-            <span>Offline — viewing cached conversations</span>
-          ) : (
-            <>
-              <span>Verify your email address to secure your account.</span>
-              <button
-                type="button"
-                onClick={async () => {
-                  await resendVerificationEmail();
-                  setVerifySent(true);
-                }}
-                className="font-semibold underline underline-offset-2 cursor-pointer"
-              >
-                {verifySent ? 'Verification sent' : 'Resend link'}
-              </button>
-            </>
-          )}
+          <span>Offline — viewing cached conversations</span>
         </div>
       )}
 
@@ -1675,15 +1683,33 @@ function CampusChatApp() {
               onBack={() => setActiveScreen('chats')}
               onUpdateSettings={async (patch) => {
                 setSettings((prev) => ({ ...prev, ...patch }));
-                await updatePrivateSettingsDb(me.uid, patch);
+                await updatePrivateSettingsDb(patch);
               }}
               onToggleBlock={async (contactId) => {
                 const target = contacts.find((c) => c.contactUid === contactId);
                 if (!target) return;
-                await toggleBlockContactDb(me.uid, contactId, !target.blocked);
+                await toggleBlockContactDb(contactId, !target.blocked);
               }}
-              onLogout={() => signOutFirebase()}
-              onDeleteAccount={() => deleteUserAccountData(me.uid)}
+              onLogout={async () => {
+                await signOutSession();
+                setMe(null);
+                setMyPhone('');
+                setNeedsUsernameOnboarding(false);
+                setChats([]);
+                setContacts([]);
+                setAlerts([]);
+                setActiveScreen('chats');
+              }}
+              onDeleteAccount={async () => {
+                await deleteUserAccountData();
+                setMe(null);
+                setMyPhone('');
+                setNeedsUsernameOnboarding(false);
+                setChats([]);
+                setContacts([]);
+                setAlerts([]);
+                setActiveScreen('chats');
+              }}
             />
           ) : activeScreen === 'rooms' && activeRoom ? (
             <LiveRoomStage
@@ -1942,7 +1968,7 @@ function CampusChatApp() {
               setModalError('Enter a room title.');
               return;
             }
-            const id = await createRoomDb(me, roomTitleInput.trim(), roomKindInput);
+            const id = await createRoomDb(roomTitleInput.trim(), roomKindInput);
             setRoomTitleInput('');
             setNewRoomOpen(false);
             setActiveRoomId(id);
@@ -1993,7 +2019,7 @@ function CampusChatApp() {
               setModalError('Fill in title, date/time, and location.');
               return;
             }
-            await createEventDb(me, evTitle.trim(), evSchedule.trim(), evLocation.trim());
+            await createEventDb(evTitle.trim(), evSchedule.trim(), evLocation.trim());
             setEvTitle('');
             setEvSchedule('');
             setEvLocation('');
@@ -2044,7 +2070,7 @@ function CampusChatApp() {
         me={me}
         myPhone={myPhone}
         onSaveMyPhone={async (normalizedPhone) => {
-          await updatePrivateSettingsDb(me.uid, { phone: normalizedPhone });
+          await updatePrivateSettingsDb({ phone: normalizedPhone });
           setMyPhone(normalizedPhone);
         }}
         onClose={() => setQrHubOpen(false)}
@@ -2059,11 +2085,11 @@ function CampusChatApp() {
         groups={chats}
         onClose={() => setScannedProfile(null)}
         onSaveContact={async (user) => {
-          await saveContact(me.uid, user);
+          await saveContact(user);
           playUiSound('tap', settings.soundsAndMotion);
         }}
         onRemoveContact={async (contactUid) => {
-          await deleteContactDb(me.uid, contactUid);
+          await deleteContactDb(contactUid);
           playUiSound('tap', settings.soundsAndMotion);
         }}
         onMessageUser={handleStartDirectChat}

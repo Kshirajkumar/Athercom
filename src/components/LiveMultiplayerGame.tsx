@@ -4,7 +4,7 @@ import {
   submitGameMoveDb,
   type DbGameSession,
   type DbUserPublic,
-} from '../firebase/service';
+} from '../services/api';
 import {
   checkC4Winner,
   checkTttWinner,
@@ -44,7 +44,7 @@ export function LiveMultiplayerGame({
   const handleJoin = async () => {
     setBusy(true);
     try {
-      await joinMultiplayerGameDb(game.id, me);
+      await joinMultiplayerGameDb(game.id);
       playUiSound('tap', soundEnabled);
     } finally {
       setBusy(false);

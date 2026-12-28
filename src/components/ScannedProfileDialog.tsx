@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, MessageSquare, Trash2, UserPlus, Users } from 'lucide-react';
-import type { DbChat, DbUserPublic } from '../firebase/service';
+import type { DbChat, DbUserPublic } from '../services/api';
 import { Alert, Avatar, Button, Dialog } from './ui';
 
 interface ScannedProfileDialogProps {

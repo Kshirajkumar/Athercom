@@ -7,7 +7,7 @@ import {
   type DbRoom,
   type DbRoomMessage,
   type DbUserPublic,
-} from '../firebase/service';
+} from '../services/api';
 import { formatClockTime } from '../utils/logic';
 import { playUiSound } from '../utils/feedback';
 
@@ -46,7 +46,7 @@ export function LiveRoomStage({ room, me, soundEnabled, onBack }: LiveRoomStageP
   const handleSend = async (e: FormEvent) => {
     e.preventDefault();
     if (!draft.trim()) return;
-    await sendRoomMessageDb(room.id, me, draft.trim());
+    await sendRoomMessageDb(room.id, draft.trim());
     setDraft('');
     playUiSound('send', soundEnabled);
   };

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ArrowLeft, AtSign, CheckCircle2, Loader2, XCircle } from 'lucide-react';
-import { checkUsernameAvailabilityDb } from '../firebase/service';
+import { checkUsernameAvailabilityDb } from '../services/api';
 import { buildUsernameSuggestions } from '../utils/liquid';
 import { validateUsername } from '../utils/logic';
 import { Alert, Button, TextField } from './ui';
@@ -47,7 +47,7 @@ export function UsernameScreen({
     let cancelled = false;
     setAvailState('checking');
     const timer = window.setTimeout(() => {
-      checkUsernameAvailabilityDb(liveCheck.clean, uid)
+      checkUsernameAvailabilityDb(liveCheck.clean)
         .then((res) => {
           if (cancelled) return;
           setAvailState(res.available ? 'available' : 'taken');
@@ -72,7 +72,7 @@ export function UsernameScreen({
     setError('');
     setSaving(true);
     try {
-      const res = await checkUsernameAvailabilityDb(check.clean, uid);
+      const res = await checkUsernameAvailabilityDb(check.clean);
       if (!res.available) {
         setAvailState('taken');
         setError(`@${check.clean} is already taken. Try another handle or pick a suggestion below.`);

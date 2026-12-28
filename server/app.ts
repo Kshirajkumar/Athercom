@@ -1,0 +1,2389 @@
+import crypto from 'node:crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { ensureNeonSchema, getDb, getPool, isDatabaseConfigured } from '../src/db/index.ts';
+import {
+  alerts,
+  attachments,
+  chatMembers,
+  chats,
+  contacts,
+  eventRsvps,
+  events,
+  games,
+  messages,
+  roomMessages,
+  rooms,
+  userPrivate,
+  users,
+} from '../src/db/schema.ts';
+import {
+  clearSessionCookie,
+  extractTokenFromRequest,
+  getGoogleClientId,
+  getNeonAuthUrl,
+  getNeonDataApiUrl,
+  getNeonRealtimeUrl,
+  hashPassword,
+  setSessionCookie,
+  signSessionToken,
+  verifyGoogleIdToken,
+  verifyNeonAuthJwt,
+  verifyPassword,
+  verifySameOriginMutation,
+  verifySessionToken,
+  type VerifiedNeonAuthUser,
+} from './auth.ts';
+import {
+  getAttachmentSignedReadUrl,
+  isObjectStorageConfigured,
+  uploadAttachmentToNeonStorage,
+} from './storage.ts';
+import {
+  broadcastTopicUpdate,
+  isNeonRealtimeConfigured,
+  sealRealtimeTopicQuery,
+  type SealableTopic,
+} from './realtime.ts';
+import { buildSharePreviewMeta } from '../src/utils/qrInvite.ts';
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const CRAWLER_UA_RE = /(WhatsApp|TelegramBot|Twitterbot|facebookexternalhit|Facebot|LinkedInBot|Discordbot|Slackbot|Applebot)/i;
+
+export function isSocialCrawlerUserAgent(ua: string | undefined): boolean {
+  return Boolean(ua && CRAWLER_UA_RE.test(ua));
+}
+
+function resolveRequestOrigin(req: Request): string {
+  const configured = process.env.APP_URL?.trim().replace(/\/+$/, '');
+  const fwdHost = req.headers['x-forwarded-host'];
+  const host = (Array.isArray(fwdHost) ? fwdHost[0] : fwdHost || req.headers.host || '').split(',')[0].trim();
+  const fwdProto = req.headers['x-forwarded-proto'];
+  const rawProto = Array.isArray(fwdProto) ? fwdProto[0] : fwdProto || req.protocol || (req.secure ? 'https' : 'http');
+  const proto = rawProto.split(',')[0].trim();
+  if (host) return `${proto}://${host}`;
+  return configured || 'https://athercom.vercel.app';
+}
+
+export async function renderCrawlerPreviewHtml(req: Request): Promise<string> {
+  const origin = resolveRequestOrigin(req);
+  const addUid = typeof req.query.add === 'string' ? req.query.add.trim().slice(0, 128) : undefined;
+  const refHandle = typeof req.query.ref === 'string' ? req.query.ref.trim().slice(0, 32) : undefined;
+  const joinId = typeof req.query.join === 'string' ? req.query.join.trim().slice(0, 128) : undefined;
+  const groupNameParam = typeof req.query.group === 'string' ? req.query.group.trim().slice(0, 64) : undefined;
+
+  let senderName: string | undefined;
+  let resolvedRef = refHandle;
+  let resolvedGroupName = groupNameParam;
+
+  if (isDatabaseConfigured() && (addUid || joinId)) {
+    try {
+      await ensureNeonSchema();
+      const db = getDb();
+      if (addUid) {
+        const rows = await db
+          .select({ name: users.name, username: users.username })
+          .from(users)
+          .where(eq(users.uid, addUid))
+          .limit(1);
+        if (rows[0]) {
+          senderName = rows[0].name;
+          resolvedRef = resolvedRef || rows[0].username;
+        }
+      } else if (joinId && !resolvedGroupName) {
+        const rows = await db
+          .select({ name: chats.name })
+          .from(chats)
+          .where(eq(chats.id, joinId))
+          .limit(1);
+        if (rows[0]) {
+          resolvedGroupName = rows[0].name;
+        }
+      }
+    } catch {
+      // Fall back gracefully to query parameters
+    }
+  }
+
+  const meta = buildSharePreviewMeta({
+    origin,
+    addUid,
+    refHandle: resolvedRef,
+    senderName,
+    joinId,
+    groupName: resolvedGroupName,
+  });
+
+  const titleEsc = escapeHtml(meta.title);
+  const descEsc = escapeHtml(meta.description);
+  const urlEsc = escapeHtml(meta.url);
+  const imgEsc = escapeHtml(meta.imageUrl);
+  const siteEsc = escapeHtml(meta.siteName);
+
+  const jsonLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: meta.siteName,
+    url: meta.url,
+    image: meta.imageUrl,
+    applicationCategory: 'CommunicationApplication',
+    operatingSystem: 'All',
+    description: meta.description,
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+  }).replace(/</g, '\\u003c');
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${titleEsc}</title>
+    <meta name="description" content="${descEsc}" />
+    <link rel="canonical" href="${urlEsc}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="${siteEsc}" />
+    <meta property="og:url" content="${urlEsc}" />
+    <meta property="og:title" content="${titleEsc}" />
+    <meta property="og:description" content="${descEsc}" />
+    <meta property="og:image" content="${imgEsc}" />
+    <meta property="og:image:secure_url" content="${imgEsc}" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="${titleEsc}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${titleEsc}" />
+    <meta name="twitter:description" content="${descEsc}" />
+    <meta name="twitter:image" content="${imgEsc}" />
+    <script type="application/ld+json">${jsonLd}</script>
+  </head>
+  <body>
+    <main>
+      <h1>${titleEsc}</h1>
+      <p>${descEsc}</p>
+      <a href="${urlEsc}">${siteEsc}</a>
+    </main>
+  </body>
+</html>`;
+}
+
+type UserRow = typeof users.$inferSelect;
+type PrivateRow = typeof userPrivate.$inferSelect;
+
+interface AuthedRequest extends Request {
+  authUser?: UserRow;
+}
+
+const VALID_USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/;
+const VALID_THEME_COLORS = new Set(['indigo', 'violet', 'teal', 'rose', 'ocean']);
+const VALID_THEMES = new Set(['system', 'light', 'dark']);
+const VALID_ROOM_KINDS = new Set(['lounge', 'watch', 'live']);
+const VALID_GAME_TYPES = new Set(['tictactoe', 'connect4', 'chess']);
+
+function toPublicUser(u: UserRow) {
+  return {
+    uid: u.uid,
+    name: u.name,
+    username: u.username,
+    usernameLower: u.usernameLower,
+    mode: u.mode,
+    status: u.status,
+    avatarGlyph: u.avatarGlyph,
+    themeColor: u.themeColor,
+    publicKeyJwk: u.publicKeyJwk ?? undefined,
+    online: u.online,
+  };
+}
+
+function toSettings(p: PrivateRow | undefined) {
+  return {
+    theme: (p?.theme && VALID_THEMES.has(p.theme) ? p.theme : 'system') as
+      | 'system'
+      | 'light'
+      | 'dark',
+    showLastSeen: Boolean(p?.showLastSeen ?? true),
+    readReceipts: Boolean(p?.readReceipts ?? true),
+    showPreviews: Boolean(p?.showPreviews ?? false),
+    pushEnabled: Boolean(p?.pushEnabled ?? true),
+    soundsAndMotion: Boolean(p?.soundsAndMotion ?? true),
+  };
+}
+
+function newId(prefix = ''): string {
+  const id = crypto.randomUUID().replace(/-/g, '');
+  return prefix ? `${prefix}_${id}` : id;
+}
+
+function sanitizePhone(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, 24);
+}
+
+function getPgErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const e = err as { code?: string; cause?: { code?: string } };
+  return e.code ?? e.cause?.code;
+}
+
+async function generateUniqueUsername(
+  db: ReturnType<typeof getDb>,
+  seedBase: string,
+  uidHint: string
+): Promise<string> {
+  const base = seedBase.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 14) || 'student';
+  const candidates = [
+    `${base}${uidHint.slice(0, 4).toLowerCase()}`.slice(0, 20),
+    `${base}_${crypto.randomBytes(2).toString('hex')}`.slice(0, 20),
+    `user_${crypto.randomBytes(4).toString('hex')}`.slice(0, 20),
+  ];
+  for (const cand of candidates) {
+    const clean = cand.length >= 3 ? cand : `${cand}123`.slice(0, 20);
+    const existing = await db
+      .select({ uid: users.uid })
+      .from(users)
+      .where(eq(users.usernameLower, clean.toLowerCase()))
+      .limit(1);
+    if (existing.length === 0) return clean;
+  }
+  return `u_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+async function resolveOrProvisionNeonUser(
+  verified: VerifiedNeonAuthUser,
+  publicKeyJwk?: string
+): Promise<UserRow> {
+  const db = getDb();
+  const byUid = await db.select().from(users).where(eq(users.uid, verified.uid)).limit(1);
+  if (byUid[0]) {
+    const needsEmailSync =
+      verified.email &&
+      !verified.email.endsWith('@neon-auth.local') &&
+      byUid[0].email.endsWith('@neon-auth.local');
+    const needsKey = Boolean(publicKeyJwk && !byUid[0].publicKeyJwk);
+    if (needsEmailSync || needsKey || !byUid[0].online) {
+      const [updated] = await db
+        .update(users)
+        .set({
+          online: true,
+          ...(needsEmailSync ? { email: verified.email } : {}),
+          ...(needsKey ? { publicKeyJwk } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.uid, byUid[0].uid))
+        .returning();
+      return updated ?? byUid[0];
+    }
+    return byUid[0];
+  }
+
+  if (verified.email && !verified.email.endsWith('@neon-auth.local')) {
+    const byEmail = await db
+      .select()
+      .from(users)
+      .where(eq(users.email, verified.email))
+      .limit(1);
+    if (byEmail[0]) {
+      const [updated] = await db
+        .update(users)
+        .set({
+          online: true,
+          ...(publicKeyJwk && !byEmail[0].publicKeyJwk ? { publicKeyJwk } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.uid, byEmail[0].uid))
+        .returning();
+      return updated ?? byEmail[0];
+    }
+  }
+
+  const fallbackHandle = await generateUniqueUsername(db, verified.name, verified.uid);
+  try {
+    const [created] = await db.transaction(async (tx) => {
+      const [u] = await tx
+        .insert(users)
+        .values({
+          uid: verified.uid,
+          email: verified.email,
+          passwordHash: null,
+          name: verified.name,
+          username: fallbackHandle,
+          usernameLower: fallbackHandle.toLowerCase(),
+          avatarGlyph: verified.name.charAt(0).toUpperCase() || 'C',
+          publicKeyJwk: typeof publicKeyJwk === 'string' ? publicKeyJwk : null,
+          online: true,
+          emailVerified: verified.emailVerified,
+        })
+        .returning();
+      await tx
+        .insert(userPrivate)
+        .values({
+          uid: verified.uid,
+          phone: '',
+          usernameChosen: false,
+        })
+        .onConflictDoNothing();
+      return [u];
+    });
+    return created;
+  } catch (err) {
+    if (getPgErrorCode(err) === '23505') {
+      const retry = await db.select().from(users).where(eq(users.uid, verified.uid)).limit(1);
+      if (retry[0]) return retry[0];
+      const retryEmail = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, verified.email))
+        .limit(1);
+      if (retryEmail[0]) return retryEmail[0];
+    }
+    throw err;
+  }
+}
+
+async function resolveAuthenticatedUser(req: Request): Promise<UserRow | null> {
+  const { token } = extractTokenFromRequest(req);
+  if (!token) return null;
+  const db = getDb();
+
+  const localPayload = verifySessionToken(token);
+  if (localPayload) {
+    const rows = await db.select().from(users).where(eq(users.uid, localPayload.uid)).limit(1);
+    const user = rows[0];
+    if (user && user.tokenVersion === localPayload.tv) {
+      return user;
+    }
+    return null;
+  }
+
+  const neonVerified = await verifyNeonAuthJwt(token);
+  if (neonVerified) {
+    return resolveOrProvisionNeonUser(neonVerified);
+  }
+
+  return null;
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  if (!isDatabaseConfigured()) {
+    res.status(503).json({
+      error:
+        'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
+    });
+    return;
+  }
+  try {
+    await ensureNeonSchema();
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Unauthorized: Sign in required.' });
+      return;
+    }
+    req.authUser = user;
+    next();
+  } catch (error) {
+    console.error('Auth middleware error:', error);
+    res.status(500).json({ error: 'Authentication service failed. Please try again.' });
+  }
+}
+
+export function createApiApp() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/api', verifySameOriginMutation);
+
+  // Dynamic OpenGraph link-preview HTML for social crawlers & invite links
+  app.get('/api/og', async (req, res) => {
+    try {
+      const html = await renderCrawlerPreviewHtml(req);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
+      res.send(html);
+    } catch (err) {
+      console.error('OG preview render failed:', err);
+      res.status(500).send('<!doctype html><title>Campus Chat</title>');
+    }
+  });
+
+  // Health check
+  app.get('/api/health', async (_req, res) => {
+    const configured = isDatabaseConfigured();
+    const capabilities = {
+      neonAuthConfigured: Boolean(getNeonAuthUrl()),
+      neonDataApiConfigured: Boolean(getNeonDataApiUrl()),
+      neonRealtimeConfigured: isNeonRealtimeConfigured(),
+      objectStorageConfigured: isObjectStorageConfigured(),
+    };
+    if (!configured) {
+      res.json({ ok: false, configured: false, provider: 'neon-postgresql', ...capabilities });
+      return;
+    }
+    try {
+      await ensureNeonSchema();
+      await getPool().query('SELECT 1');
+      res.json({ ok: true, configured: true, provider: 'neon-postgresql', ...capabilities });
+    } catch (err) {
+      console.error('Neon healthcheck failed:', err);
+      res
+        .status(503)
+        .json({ ok: false, configured: true, ...capabilities, error: 'Database unavailable.' });
+    }
+  });
+
+  // Session inspection (returns 200 even when signed out to avoid noisy browser console errors)
+  app.get('/api/auth/session', async (req, res) => {
+    const dbConfigured = isDatabaseConfigured();
+    const googleClientId = getGoogleClientId() || null;
+    const neonAuthUrl = getNeonAuthUrl() || null;
+    const neonDataApiUrl = getNeonDataApiUrl() || null;
+    const neonRealtimeUrl = getNeonRealtimeUrl() || null;
+    const objectStorageConfigured = isObjectStorageConfigured();
+    const realtimeConfigured = isNeonRealtimeConfigured();
+
+    const publicMeta = {
+      dbConfigured,
+      googleClientId,
+      neonAuthUrl,
+      neonDataApiUrl,
+      neonRealtimeUrl,
+      objectStorageConfigured,
+      realtimeConfigured,
+    };
+
+    if (!dbConfigured) {
+      res.json({ authenticated: false, ...publicMeta });
+      return;
+    }
+    try {
+      await ensureNeonSchema();
+      const user = await resolveAuthenticatedUser(req);
+      if (!user) {
+        res.json({ authenticated: false, ...publicMeta });
+        return;
+      }
+      const db = getDb();
+      const privRows = await db
+        .select()
+        .from(userPrivate)
+        .where(eq(userPrivate.uid, user.uid))
+        .limit(1);
+      let priv = privRows[0];
+      if (!priv) {
+        const inserted = await db
+          .insert(userPrivate)
+          .values({ uid: user.uid, usernameChosen: true })
+          .onConflictDoNothing()
+          .returning();
+        priv = inserted[0];
+      }
+      res.json({
+        authenticated: true,
+        ...publicMeta,
+        user: toPublicUser(user),
+        settings: toSettings(priv),
+        phone: priv?.phone ?? '',
+        needsUsernameSetup: priv ? !priv.usernameChosen : false,
+      });
+    } catch (error) {
+      console.error('Session read failed:', error);
+      res.status(500).json({ error: 'Could not inspect session.' });
+    }
+  });
+
+  // Exchange a verified Neon Better Auth JWT for an HttpOnly app session cookie & synced user profile
+  app.post('/api/auth/neon-session', async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
+      });
+      return;
+    }
+    try {
+      await ensureNeonSchema();
+      const { token: extracted } = extractTokenFromRequest(req);
+      const body = req.body as { token?: string; publicKeyJwk?: string };
+      const jwt = (typeof body.token === 'string' && body.token.trim()) || extracted;
+      if (!jwt) {
+        res.status(401).json({ error: 'Missing Neon Auth token.' });
+        return;
+      }
+      const verified = await verifyNeonAuthJwt(jwt);
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired Neon Auth token.' });
+        return;
+      }
+      const db = getDb();
+      const user = await resolveOrProvisionNeonUser(verified, body.publicKeyJwk);
+      const privRows = await db
+        .select()
+        .from(userPrivate)
+        .where(eq(userPrivate.uid, user.uid))
+        .limit(1);
+      const priv = privRows[0];
+      const sessionToken = signSessionToken(user.uid, user.tokenVersion);
+      setSessionCookie(res, req, sessionToken);
+      res.json({
+        token: sessionToken,
+        user: toPublicUser(user),
+        settings: toSettings(priv),
+        phone: priv?.phone ?? '',
+        needsUsernameSetup: priv ? !priv.usernameChosen : true,
+      });
+    } catch (error) {
+      console.error('Neon Auth exchange failed:', error);
+      res.status(500).json({ error: 'Could not complete Neon Auth sign-in.' });
+    }
+  });
+
+  // Email + password signup
+  app.post('/api/auth/signup', async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
+      });
+      return;
+    }
+    try {
+      await ensureNeonSchema();
+      const body = req.body as { email?: string; password?: string; name?: string; publicKeyJwk?: string };
+      const email = (body.email ?? '').trim().toLowerCase();
+      const password = body.password ?? '';
+      const displayName = (body.name ?? '').trim().slice(0, 60);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Enter a valid email address.' });
+        return;
+      }
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+        return;
+      }
+      if (displayName.length < 2) {
+        res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+        return;
+      }
+
+      const db = getDb();
+      const existing = await db.select({ uid: users.uid }).from(users).where(eq(users.email, email)).limit(1);
+      if (existing.length > 0) {
+        res.status(409).json({
+          error: 'An account already exists with this email address. Switch to Log in instead.',
+        });
+        return;
+      }
+
+      const uid = newId('usr');
+      const fallbackHandle = await generateUniqueUsername(db, displayName || email.split('@')[0], uid);
+      const passwordHash = await hashPassword(password);
+      const glyph = displayName.charAt(0).toUpperCase() || 'C';
+
+      const [createdUser] = await db.transaction(async (tx) => {
+        const [u] = await tx
+          .insert(users)
+          .values({
+            uid,
+            email,
+            passwordHash,
+            name: displayName,
+            username: fallbackHandle,
+            usernameLower: fallbackHandle.toLowerCase(),
+            avatarGlyph: glyph,
+            publicKeyJwk: typeof body.publicKeyJwk === 'string' ? body.publicKeyJwk : null,
+            online: true,
+            emailVerified: true,
+          })
+          .returning();
+        await tx.insert(userPrivate).values({
+          uid,
+          phone: '',
+          usernameChosen: false,
+        });
+        return [u];
+      });
+
+      const token = signSessionToken(createdUser.uid, createdUser.tokenVersion);
+      setSessionCookie(res, req, token);
+      res.status(201).json({
+        token,
+        user: toPublicUser(createdUser),
+        settings: toSettings(undefined),
+        phone: '',
+        needsUsernameSetup: true,
+      });
+    } catch (error) {
+      const code = getPgErrorCode(error);
+      if (code === '23505') {
+        res.status(409).json({
+          error: 'An account already exists with this email address. Switch to Log in instead.',
+        });
+        return;
+      }
+      console.error('Signup failed:', error);
+      res.status(500).json({ error: 'Could not create account. Please try again.' });
+    }
+  });
+
+  // Email + password login
+  app.post('/api/auth/login', async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
+      });
+      return;
+    }
+    try {
+      await ensureNeonSchema();
+      const body = req.body as { email?: string; password?: string; publicKeyJwk?: string };
+      const email = (body.email ?? '').trim().toLowerCase();
+      const password = body.password ?? '';
+      if (!email || !password) {
+        res.status(400).json({ error: 'Email and password are required.' });
+        return;
+      }
+
+      const db = getDb();
+      const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      const user = rows[0];
+      if (!user || !user.passwordHash) {
+        res.status(401).json({ error: 'Incorrect email or password. Please try again.' });
+        return;
+      }
+      const valid = await verifyPassword(password, user.passwordHash);
+      if (!valid) {
+        res.status(401).json({ error: 'Incorrect email or password. Please try again.' });
+        return;
+      }
+
+      const updateValues: Partial<typeof users.$inferInsert> = {
+        online: true,
+        updatedAt: new Date(),
+      };
+      if (typeof body.publicKeyJwk === 'string' && body.publicKeyJwk && !user.publicKeyJwk) {
+        updateValues.publicKeyJwk = body.publicKeyJwk;
+      }
+      const [updatedUser] = await db
+        .update(users)
+        .set(updateValues)
+        .where(eq(users.uid, user.uid))
+        .returning();
+
+      const privRows = await db
+        .select()
+        .from(userPrivate)
+        .where(eq(userPrivate.uid, user.uid))
+        .limit(1);
+      const priv = privRows[0];
+
+      const token = signSessionToken(updatedUser.uid, updatedUser.tokenVersion);
+      setSessionCookie(res, req, token);
+      res.json({
+        token,
+        user: toPublicUser(updatedUser),
+        settings: toSettings(priv),
+        phone: priv?.phone ?? '',
+        needsUsernameSetup: priv ? !priv.usernameChosen : false,
+      });
+    } catch (error) {
+      console.error('Login failed:', error);
+      res.status(500).json({ error: 'Sign-in failed. Please try again.' });
+    }
+  });
+
+  // Optional Google Sign-In (verified against Google's tokeninfo endpoint when GOOGLE_CLIENT_ID is configured)
+  app.post('/api/auth/google', async (req, res) => {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
+      });
+      return;
+    }
+    try {
+      await ensureNeonSchema();
+      const body = req.body as { credential?: string; publicKeyJwk?: string };
+      if (!body.credential) {
+        res.status(400).json({ error: 'Missing Google credential.' });
+        return;
+      }
+      const verified = await verifyGoogleIdToken(body.credential);
+      if (!verified) {
+        res.status(401).json({ error: 'Google sign-in could not be verified.' });
+        return;
+      }
+
+      const db = getDb();
+      const existingRows = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, verified.email))
+        .limit(1);
+      let user = existingRows[0];
+      let needsUsernameSetup = false;
+
+      if (!user) {
+        const uid = newId('usr');
+        const fallbackHandle = await generateUniqueUsername(db, verified.name, uid);
+        const [created] = await db.transaction(async (tx) => {
+          const [u] = await tx
+            .insert(users)
+            .values({
+              uid,
+              email: verified.email,
+              passwordHash: null,
+              name: verified.name,
+              username: fallbackHandle,
+              usernameLower: fallbackHandle.toLowerCase(),
+              avatarGlyph: verified.name.charAt(0).toUpperCase() || 'C',
+              publicKeyJwk: typeof body.publicKeyJwk === 'string' ? body.publicKeyJwk : null,
+              online: true,
+              emailVerified: true,
+            })
+            .returning();
+          await tx.insert(userPrivate).values({
+            uid,
+            phone: '',
+            usernameChosen: false,
+          });
+          return [u];
+        });
+        user = created;
+        needsUsernameSetup = true;
+      } else {
+        const [updated] = await db
+          .update(users)
+          .set({ online: true, updatedAt: new Date() })
+          .where(eq(users.uid, user.uid))
+          .returning();
+        user = updated;
+      }
+
+      const privRows = await db
+        .select()
+        .from(userPrivate)
+        .where(eq(userPrivate.uid, user.uid))
+        .limit(1);
+      const priv = privRows[0];
+      if (priv) needsUsernameSetup = !priv.usernameChosen;
+
+      const token = signSessionToken(user.uid, user.tokenVersion);
+      setSessionCookie(res, req, token);
+      res.json({
+        token,
+        user: toPublicUser(user),
+        settings: toSettings(priv),
+        phone: priv?.phone ?? '',
+        needsUsernameSetup,
+      });
+    } catch (error) {
+      console.error('Google sign-in failed:', error);
+      res.status(500).json({ error: 'Google sign-in failed.' });
+    }
+  });
+
+  // Logout
+  app.post('/api/auth/logout', async (req, res) => {
+    try {
+      const { token } = extractTokenFromRequest(req);
+      if (token && isDatabaseConfigured()) {
+        const payload = verifySessionToken(token);
+        if (payload) {
+          await ensureNeonSchema();
+          await getDb()
+            .update(users)
+            .set({
+              online: false,
+              tokenVersion: sql`${users.tokenVersion} + 1`,
+              updatedAt: new Date(),
+            })
+            .where(eq(users.uid, payload.uid));
+        }
+      }
+    } catch {
+      // Clear cookie even if DB fails
+    }
+    clearSessionCookie(res, req);
+    res.json({ ok: true });
+  });
+
+  // ---------- Protected User Routes ----------
+  app.post('/api/users/me/keys', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { publicKeyJwk } = req.body as { publicKeyJwk?: string };
+    if (typeof publicKeyJwk !== 'string' || publicKeyJwk.length < 20 || publicKeyJwk.length > 2000) {
+      res.status(400).json({ error: 'Invalid public key.' });
+      return;
+    }
+    try {
+      const [updated] = await getDb()
+        .update(users)
+        .set({ publicKeyJwk, online: true, updatedAt: new Date() })
+        .where(eq(users.uid, me.uid))
+        .returning();
+      res.json({ user: toPublicUser(updated) });
+    } catch (err) {
+      console.error('Key update failed:', err);
+      res.status(500).json({ error: 'Could not sync encryption key.' });
+    }
+  });
+
+  app.get('/api/users/username-available', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const raw = typeof req.query.handle === 'string' ? req.query.handle : '';
+    const clean = raw.trim().replace(/^@+/, '');
+    const lower = clean.toLowerCase();
+    if (!VALID_USERNAME_RE.test(clean)) {
+      res.json({ available: false, clean, lower });
+      return;
+    }
+    try {
+      const rows = await getDb()
+        .select({ uid: users.uid })
+        .from(users)
+        .where(eq(users.usernameLower, lower))
+        .limit(1);
+      const available = rows.length === 0 || rows[0].uid === me.uid;
+      res.json({ available, clean, lower });
+    } catch (err) {
+      console.error('Username availability check failed:', err);
+      res.status(500).json({ error: 'Could not check username availability.' });
+    }
+  });
+
+  app.post('/api/users/username', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const raw = (req.body as { username?: string }).username ?? '';
+    const clean = raw.trim().replace(/^@+/, '');
+    const lower = clean.toLowerCase();
+    if (!VALID_USERNAME_RE.test(clean)) {
+      res.status(400).json({ error: 'Use 3 to 20 letters, numbers, or underscores.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const taken = await db
+        .select({ uid: users.uid })
+        .from(users)
+        .where(eq(users.usernameLower, lower))
+        .limit(1);
+      if (taken.length > 0 && taken[0].uid !== me.uid) {
+        res.status(409).json({ error: 'That @username is already taken.' });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        await tx
+          .update(users)
+          .set({ username: clean, usernameLower: lower, updatedAt: new Date() })
+          .where(eq(users.uid, me.uid));
+        await tx
+          .update(userPrivate)
+          .set({ usernameChosen: true, updatedAt: new Date() })
+          .where(eq(userPrivate.uid, me.uid));
+      });
+      res.json({ username: clean, usernameLower: lower });
+    } catch (err) {
+      if (getPgErrorCode(err) === '23505') {
+        res.status(409).json({ error: 'That @username is already taken.' });
+        return;
+      }
+      console.error('Username claim failed:', err);
+      res.status(500).json({ error: 'Could not update username.' });
+    }
+  });
+
+  app.patch('/api/users/me', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const patch = req.body as {
+      name?: string;
+      username?: string;
+      mode?: string;
+      status?: string;
+      avatarGlyph?: string;
+      themeColor?: string;
+    };
+    try {
+      const db = getDb();
+      const updateObj: Partial<typeof users.$inferInsert> = { updatedAt: new Date() };
+      if (typeof patch.name === 'string' && patch.name.trim().length >= 2) {
+        updateObj.name = patch.name.trim().slice(0, 60);
+      }
+      if (typeof patch.mode === 'string') {
+        updateObj.mode = patch.mode.trim().slice(0, 40) || 'Online';
+      }
+      if (typeof patch.status === 'string') {
+        updateObj.status = patch.status.trim().slice(0, 40) || 'Online';
+      }
+      if (typeof patch.avatarGlyph === 'string' && patch.avatarGlyph.trim()) {
+        updateObj.avatarGlyph = patch.avatarGlyph.trim().slice(0, 4);
+      }
+      if (typeof patch.themeColor === 'string' && VALID_THEME_COLORS.has(patch.themeColor)) {
+        updateObj.themeColor = patch.themeColor;
+      }
+      if (typeof patch.username === 'string') {
+        const clean = patch.username.trim().replace(/^@+/, '');
+        const lower = clean.toLowerCase();
+        if (!VALID_USERNAME_RE.test(clean)) {
+          res.status(400).json({ error: 'Use 3 to 20 letters, numbers, or underscores.' });
+          return;
+        }
+        const existing = await db
+          .select({ uid: users.uid })
+          .from(users)
+          .where(eq(users.usernameLower, lower))
+          .limit(1);
+        if (existing.length > 0 && existing[0].uid !== me.uid) {
+          res.status(409).json({ error: 'That @username is already taken.' });
+          return;
+        }
+        updateObj.username = clean;
+        updateObj.usernameLower = lower;
+      }
+
+      const [updated] = await db
+        .update(users)
+        .set(updateObj)
+        .where(eq(users.uid, me.uid))
+        .returning();
+      res.json({ user: toPublicUser(updated) });
+    } catch (err) {
+      if (getPgErrorCode(err) === '23505') {
+        res.status(409).json({ error: 'That @username is already taken.' });
+        return;
+      }
+      console.error('Profile update failed:', err);
+      res.status(500).json({ error: 'Could not update profile.' });
+    }
+  });
+
+  app.patch('/api/users/me/settings', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const patch = req.body as {
+      theme?: string;
+      showLastSeen?: boolean;
+      readReceipts?: boolean;
+      showPreviews?: boolean;
+      pushEnabled?: boolean;
+      soundsAndMotion?: boolean;
+      ambientLighting?: boolean;
+      phone?: string;
+      usernameChosen?: boolean;
+    };
+    try {
+      const updateObj: Partial<typeof userPrivate.$inferInsert> = { updatedAt: new Date() };
+      if (typeof patch.theme === 'string' && VALID_THEMES.has(patch.theme)) {
+        updateObj.theme = patch.theme;
+      }
+      if (typeof patch.showLastSeen === 'boolean') updateObj.showLastSeen = patch.showLastSeen;
+      if (typeof patch.readReceipts === 'boolean') updateObj.readReceipts = patch.readReceipts;
+      if (typeof patch.showPreviews === 'boolean') updateObj.showPreviews = patch.showPreviews;
+      if (typeof patch.pushEnabled === 'boolean') updateObj.pushEnabled = patch.pushEnabled;
+      if (typeof patch.soundsAndMotion === 'boolean') {
+        updateObj.soundsAndMotion = patch.soundsAndMotion;
+      }
+      if (typeof patch.ambientLighting === 'boolean') {
+        updateObj.ambientLighting = patch.ambientLighting;
+      }
+      if (typeof patch.phone === 'string') updateObj.phone = sanitizePhone(patch.phone);
+      if (typeof patch.usernameChosen === 'boolean') {
+        updateObj.usernameChosen = patch.usernameChosen;
+      }
+
+      const [updated] = await getDb()
+        .update(userPrivate)
+        .set(updateObj)
+        .where(eq(userPrivate.uid, me.uid))
+        .returning();
+      res.json({ settings: toSettings(updated), phone: updated?.phone ?? '' });
+    } catch (err) {
+      console.error('Private settings update failed:', err);
+      res.status(500).json({ error: 'Could not update settings.' });
+    }
+  });
+
+  app.delete('/api/users/me', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      await getDb().delete(users).where(eq(users.uid, me.uid));
+      clearSessionCookie(res, req);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete account failed:', err);
+      res.status(500).json({ error: 'Could not delete account.' });
+    }
+  });
+
+  app.get('/api/users/lookup', requireAuth, async (req, res) => {
+    const raw = typeof req.query.username === 'string' ? req.query.username : '';
+    const lower = raw.trim().replace(/^@+/, '').toLowerCase();
+    if (lower.length < 3) {
+      res.json({ user: null });
+      return;
+    }
+    try {
+      const rows = await getDb()
+        .select()
+        .from(users)
+        .where(eq(users.usernameLower, lower))
+        .limit(1);
+      res.json({ user: rows[0] ? toPublicUser(rows[0]) : null });
+    } catch (err) {
+      console.error('User lookup failed:', err);
+      res.status(500).json({ error: 'Could not search user.' });
+    }
+  });
+
+  app.get('/api/users/directory', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      const rows = await getDb()
+        .select()
+        .from(users)
+        .where(ne(users.uid, me.uid))
+        .orderBy(desc(users.updatedAt))
+        .limit(30);
+      res.json({ users: rows.map(toPublicUser) });
+    } catch (err) {
+      console.error('Directory list failed:', err);
+      res.status(500).json({ error: 'Could not load directory.' });
+    }
+  });
+
+  app.get('/api/users/:uid', requireAuth, async (req, res) => {
+    const targetUid = String(req.params.uid || '').trim();
+    if (!targetUid) {
+      res.json({ user: null });
+      return;
+    }
+    try {
+      const rows = await getDb().select().from(users).where(eq(users.uid, targetUid)).limit(1);
+      res.json({ user: rows[0] ? toPublicUser(rows[0]) : null });
+    } catch (err) {
+      console.error('User fetch failed:', err);
+      res.status(500).json({ error: 'Could not load user.' });
+    }
+  });
+
+  // ---------- Contacts Routes ----------
+  app.get('/api/contacts', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      const rows = await getDb()
+        .select()
+        .from(contacts)
+        .where(eq(contacts.ownerUid, me.uid))
+        .orderBy(asc(contacts.name))
+        .limit(100);
+      res.json({
+        contacts: rows.map((c) => ({
+          contactUid: c.contactUid,
+          name: c.name,
+          username: c.username,
+          initial: c.initial,
+          status: c.status,
+          phone: c.phone ?? undefined,
+          blocked: c.blocked,
+        })),
+      });
+    } catch (err) {
+      console.error('Contacts list failed:', err);
+      res.status(500).json({ error: 'Could not load contacts.' });
+    }
+  });
+
+  app.post('/api/contacts', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { contactUid, phone } = req.body as { contactUid?: string; phone?: string };
+    if (!contactUid || contactUid === me.uid) {
+      res.status(400).json({ error: 'Select another valid user to add.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const peerRows = await db.select().from(users).where(eq(users.uid, contactUid)).limit(1);
+      const peer = peerRows[0];
+      if (!peer) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+      const cleanPhone = sanitizePhone(phone) || null;
+      await db
+        .insert(contacts)
+        .values({
+          ownerUid: me.uid,
+          contactUid: peer.uid,
+          name: peer.name,
+          username: peer.username,
+          initial: peer.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+          status: peer.status || 'Online',
+          phone: cleanPhone,
+          blocked: false,
+        })
+        .onConflictDoUpdate({
+          target: [contacts.ownerUid, contacts.contactUid],
+          set: {
+            name: peer.name,
+            username: peer.username,
+            initial: peer.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+            status: peer.status || 'Online',
+            ...(cleanPhone !== null ? { phone: cleanPhone } : {}),
+            blocked: false,
+          },
+        });
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      console.error('Save contact failed:', err);
+      res.status(500).json({ error: 'Could not save contact.' });
+    }
+  });
+
+  app.patch('/api/contacts/:contactUid', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const contactUid = String(req.params.contactUid || '');
+    const { blocked } = req.body as { blocked?: boolean };
+    if (typeof blocked !== 'boolean') {
+      res.status(400).json({ error: 'Invalid contact update.' });
+      return;
+    }
+    try {
+      await getDb()
+        .update(contacts)
+        .set({ blocked })
+        .where(and(eq(contacts.ownerUid, me.uid), eq(contacts.contactUid, contactUid)));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Block contact failed:', err);
+      res.status(500).json({ error: 'Could not update contact.' });
+    }
+  });
+
+  app.delete('/api/contacts/:contactUid', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const contactUid = String(req.params.contactUid || '');
+    try {
+      await getDb()
+        .delete(contacts)
+        .where(and(eq(contacts.ownerUid, me.uid), eq(contacts.contactUid, contactUid)));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete contact failed:', err);
+      res.status(500).json({ error: 'Could not remove contact.' });
+    }
+  });
+
+  // ---------- Chats & Members Routes ----------
+  app.get('/api/chats', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      const db = getDb();
+      const myMemberRows = await db
+        .select({ chatId: chatMembers.chatId })
+        .from(chatMembers)
+        .where(eq(chatMembers.uid, me.uid));
+      const ids = myMemberRows.map((m) => m.chatId);
+      if (ids.length === 0) {
+        res.json({ chats: [] });
+        return;
+      }
+      const chatRows = await db
+        .select()
+        .from(chats)
+        .where(inArray(chats.id, ids))
+        .orderBy(desc(chats.lastMessageAt))
+        .limit(40);
+      res.json({
+        chats: chatRows.map((c) => ({
+          id: c.id,
+          type: c.type,
+          name: c.name,
+          initial: c.initial,
+          ownerId: c.ownerId,
+          memberIds: c.memberIds,
+          lastMessageText: c.lastMessageText,
+          lastMessageSenderId: c.lastMessageSenderId,
+          lastMessageAt: c.lastMessageAt.getTime(),
+          announcementTitle: c.announcementTitle ?? undefined,
+          announcementSummary: c.announcementSummary ?? undefined,
+          announcementDetails: c.announcementDetails ?? undefined,
+          e2eeEnabled: c.e2eeEnabled,
+        })),
+      });
+    } catch (err) {
+      console.error('Chats list failed:', err);
+      res.status(500).json({ error: 'Could not load chats.' });
+    }
+  });
+
+  app.post('/api/chats/direct', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { peerUid } = req.body as { peerUid?: string };
+    if (!peerUid || peerUid === me.uid) {
+      res.status(400).json({ error: 'Select another user to message.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const peerRows = await db.select().from(users).where(eq(users.uid, peerUid)).limit(1);
+      const peer = peerRows[0];
+      if (!peer) {
+        res.status(404).json({ error: 'Peer user not found.' });
+        return;
+      }
+      const sorted = [me.uid, peer.uid].sort();
+      const chatId = `dm_${sorted[0]}_${sorted[1]}`.slice(0, 120);
+      const existing = await db.select({ id: chats.id }).from(chats).where(eq(chats.id, chatId)).limit(1);
+      if (existing.length > 0) {
+        res.json({ chatId });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        await tx
+          .insert(chats)
+          .values({
+            id: chatId,
+            type: 'direct',
+            name: peer.name,
+            initial: peer.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+            ownerId: me.uid,
+            memberIds: [me.uid, peer.uid],
+            lastMessageText: 'Encrypted chat ready',
+            lastMessageSenderId: me.uid,
+            e2eeEnabled: Boolean(peer.publicKeyJwk),
+          })
+          .onConflictDoNothing();
+        await tx
+          .insert(chatMembers)
+          .values([
+            {
+              chatId,
+              uid: me.uid,
+              name: me.name,
+              initial: me.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+              role: 'owner',
+              muted: false,
+            },
+            {
+              chatId,
+              uid: peer.uid,
+              name: peer.name,
+              initial: peer.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+              role: 'member',
+              muted: false,
+            },
+          ])
+          .onConflictDoNothing();
+      });
+      broadcastTopicUpdate('chats', [me.uid, peer.uid]);
+      res.status(201).json({ chatId });
+    } catch (err) {
+      console.error('Create direct chat failed:', err);
+      res.status(500).json({ error: 'Could not start chat.' });
+    }
+  });
+
+  app.post('/api/chats/group', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { name, memberUids } = req.body as { name?: string; memberUids?: string[] };
+    const cleanName = (name ?? '').trim().slice(0, 80);
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Group name must be at least 2 characters.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const requestedIds = Array.isArray(memberUids)
+        ? memberUids.filter((id) => typeof id === 'string' && id !== me.uid).slice(0, 24)
+        : [];
+      const extraUsers =
+        requestedIds.length > 0
+          ? await db.select().from(users).where(inArray(users.uid, requestedIds))
+          : [];
+      const allMemberIds = Array.from(new Set([me.uid, ...extraUsers.map((u) => u.uid)]));
+      const chatId = newId('grp');
+
+      await db.transaction(async (tx) => {
+        await tx.insert(chats).values({
+          id: chatId,
+          type: 'group',
+          name: cleanName,
+          initial: cleanName.charAt(0).toUpperCase() || 'G',
+          ownerId: me.uid,
+          memberIds: allMemberIds,
+          lastMessageText: 'Group created',
+          lastMessageSenderId: me.uid,
+          announcementTitle: 'Announcement',
+          announcementSummary: `Welcome to ${cleanName.slice(0, 60)}`,
+          announcementDetails:
+            'Admins and moderators can pin updates, manage member roles, and moderate messages.',
+          e2eeEnabled: false,
+        });
+        await tx.insert(chatMembers).values([
+          {
+            chatId,
+            uid: me.uid,
+            name: me.name,
+            initial: me.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+            role: 'owner',
+            muted: false,
+          },
+          ...extraUsers.map((u) => ({
+            chatId,
+            uid: u.uid,
+            name: u.name,
+            initial: u.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+            role: 'member',
+            muted: false,
+          })),
+        ]);
+      });
+
+      broadcastTopicUpdate('chats', allMemberIds);
+      res.status(201).json({ chatId });
+    } catch (err) {
+      console.error('Create group failed:', err);
+      res.status(500).json({ error: 'Could not create group.' });
+    }
+  });
+
+  app.get('/api/chats/:chatId/members', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      const rows = await db.select().from(chatMembers).where(eq(chatMembers.chatId, chatId));
+      res.json({
+        members: rows.map((m) => ({
+          uid: m.uid,
+          name: m.name,
+          initial: m.initial,
+          role: m.role,
+          muted: m.muted,
+        })),
+      });
+    } catch (err) {
+      console.error('Chat members failed:', err);
+      res.status(500).json({ error: 'Could not load members.' });
+    }
+  });
+
+  app.post('/api/chats/:chatId/members', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const { memberUids } = req.body as { memberUids?: string[] };
+    const cleanUids = Array.isArray(memberUids)
+      ? memberUids.filter((u) => typeof u === 'string').slice(0, 20)
+      : [];
+    if (cleanUids.length === 0) {
+      res.json({ ok: true });
+      return;
+    }
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      const chatRows = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
+      if (chatRows.length === 0 || chatRows[0].type !== 'group') {
+        res.status(400).json({ error: 'Members can only be added to group chats.' });
+        return;
+      }
+      const peers = await db.select().from(users).where(inArray(users.uid, cleanUids));
+      if (peers.length === 0) {
+        res.json({ ok: true });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        for (const p of peers) {
+          await tx
+            .insert(chatMembers)
+            .values({
+              chatId,
+              uid: p.uid,
+              name: p.name.slice(0, 60),
+              initial: p.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+              role: 'member',
+              muted: false,
+            })
+            .onConflictDoNothing();
+        }
+        const allRows = await tx
+          .select({ uid: chatMembers.uid })
+          .from(chatMembers)
+          .where(eq(chatMembers.chatId, chatId));
+        await tx
+          .update(chats)
+          .set({ memberIds: allRows.map((r) => r.uid), updatedAt: new Date() })
+          .where(eq(chats.id, chatId));
+      });
+      broadcastTopicUpdate('chats');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Add group members failed:', err);
+      res.status(500).json({ error: 'Could not add members.' });
+    }
+  });
+
+  app.patch('/api/chats/:chatId/members/:memberUid', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const memberUid = String(req.params.memberUid || '');
+    const { role, muted } = req.body as { role?: string; muted?: boolean };
+    if (!role || !['admin', 'moderator', 'member'].includes(role) || typeof muted !== 'boolean') {
+      res.status(400).json({ error: 'Invalid role or mute update.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0 || !['owner', 'admin'].includes(myMem[0].role)) {
+        res.status(403).json({ error: 'Only owners or admins can update roles.' });
+        return;
+      }
+      const targetMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, memberUid)))
+        .limit(1);
+      if (targetMem.length === 0 || targetMem[0].role === 'owner') {
+        res.status(400).json({ error: 'Cannot modify group owner.' });
+        return;
+      }
+      await db
+        .update(chatMembers)
+        .set({ role, muted })
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, memberUid)));
+      broadcastTopicUpdate('chats');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Member role update failed:', err);
+      res.status(500).json({ error: 'Could not update member role.' });
+    }
+  });
+
+  app.delete('/api/chats/:chatId/members/me', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    try {
+      const db = getDb();
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(chatMembers)
+          .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)));
+        const remaining = await tx
+          .select({ uid: chatMembers.uid })
+          .from(chatMembers)
+          .where(eq(chatMembers.chatId, chatId));
+        await tx
+          .update(chats)
+          .set({ memberIds: remaining.map((r) => r.uid), updatedAt: new Date() })
+          .where(eq(chats.id, chatId));
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Leave group failed:', err);
+      res.status(500).json({ error: 'Could not leave group.' });
+    }
+  });
+
+  app.patch('/api/chats/:chatId/announcement', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const { summary, details } = req.body as { summary?: string; details?: string };
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0 || !['owner', 'admin', 'moderator'].includes(myMem[0].role)) {
+        res.status(403).json({ error: 'Only admins or moderators can update announcements.' });
+        return;
+      }
+      await db
+        .update(chats)
+        .set({
+          announcementSummary: (summary ?? '').slice(0, 200),
+          announcementDetails: (details ?? '').slice(0, 600),
+          updatedAt: new Date(),
+        })
+        .where(eq(chats.id, chatId));
+      broadcastTopicUpdate('chats');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Update announcement failed:', err);
+      res.status(500).json({ error: 'Could not update announcement.' });
+    }
+  });
+
+  // ---------- Messages & Attachments Routes ----------
+  app.get('/api/chats/:chatId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      const rows = await db
+        .select()
+        .from(messages)
+        .where(eq(messages.chatId, chatId))
+        .orderBy(asc(messages.createdAt))
+        .limit(120);
+      res.json({
+        messages: rows.map((m) => ({
+          id: m.id,
+          senderId: m.senderId,
+          senderName: m.senderName,
+          senderInitial: m.senderInitial,
+          kind: m.kind,
+          text: m.text,
+          ciphertext: m.ciphertext ?? undefined,
+          iv: m.iv ?? undefined,
+          attachmentId: m.attachmentId ?? undefined,
+          fileName: m.fileName ?? undefined,
+          mimeType: m.mimeType ?? undefined,
+          sizeBytes: m.sizeBytes ?? undefined,
+          durationSec: m.durationSec ?? undefined,
+          voiceEffect: m.voiceEffect ?? undefined,
+          inviteGameId: m.inviteGameId ?? undefined,
+          inviteGameType: m.inviteGameType ?? undefined,
+          deleted: m.deleted,
+          pinned: m.pinned,
+          readBy: m.readBy,
+          createdAt: m.createdAt.getTime(),
+        })),
+      });
+    } catch (err) {
+      console.error('Messages fetch failed:', err);
+      res.status(500).json({ error: 'Could not load messages.' });
+    }
+  });
+
+  app.post('/api/chats/:chatId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const body = req.body as {
+      kind?: string;
+      text?: string;
+      ciphertext?: string;
+      iv?: string;
+      preview?: string;
+      attachment?: { dataUrl: string; mimeType: string; fileName: string; sizeBytes: number };
+      durationSec?: number;
+      voiceEffect?: string;
+      inviteGameId?: string;
+      inviteGameType?: string;
+    };
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      if (myMem[0].muted) {
+        res.status(403).json({ error: 'You are muted in this group.' });
+        return;
+      }
+      const chatRows = await db.select().from(chats).where(eq(chats.id, chatId)).limit(1);
+      const chat = chatRows[0];
+      if (!chat) {
+        res.status(404).json({ error: 'Chat not found.' });
+        return;
+      }
+
+      const kind = body.kind ?? 'text';
+      const msgId = newId('msg');
+      let attachmentId: string | null = null;
+      const preview = (body.preview || body.text || 'New message').slice(0, 160);
+
+      let uploadedStorage: { bucket: string; key: string; sizeBytes: number } | null = null;
+      if (body.attachment?.dataUrl) {
+        attachmentId = newId('att');
+        if (isObjectStorageConfigured()) {
+          try {
+            uploadedStorage = await uploadAttachmentToNeonStorage({
+              chatId,
+              attachmentId,
+              fileName: body.attachment.fileName || 'file',
+              mimeType: body.attachment.mimeType || 'application/octet-stream',
+              dataUrl: body.attachment.dataUrl,
+            });
+          } catch (storageErr) {
+            console.warn('Neon Object Storage upload failed, falling back to inline data:', storageErr);
+            uploadedStorage = null;
+          }
+        }
+      }
+
+      await db.transaction(async (tx) => {
+        if (body.attachment?.dataUrl && attachmentId) {
+          await tx.insert(attachments).values({
+            id: attachmentId,
+            chatId,
+            ownerId: me.uid,
+            dataUrl: uploadedStorage ? null : body.attachment.dataUrl,
+            storageBucket: uploadedStorage?.bucket ?? null,
+            storageKey: uploadedStorage?.key ?? null,
+            processed: !uploadedStorage,
+            mimeType: (body.attachment.mimeType || 'application/octet-stream').slice(0, 80),
+            fileName: (body.attachment.fileName || 'file').slice(0, 140),
+            sizeBytes: uploadedStorage
+              ? uploadedStorage.sizeBytes
+              : Math.min(Math.max(0, Number(body.attachment.sizeBytes || 0)), 400000),
+          });
+        }
+        await tx.insert(messages).values({
+          id: msgId,
+          chatId,
+          senderId: me.uid,
+          senderName: me.name.slice(0, 60),
+          senderInitial: me.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+          kind,
+          text: (body.text ?? '').slice(0, 2000),
+          ciphertext: body.ciphertext ?? null,
+          iv: body.iv ?? null,
+          attachmentId,
+          fileName: body.attachment?.fileName?.slice(0, 140) ?? null,
+          mimeType: body.attachment?.mimeType?.slice(0, 80) ?? null,
+          sizeBytes: body.attachment ? Math.min(body.attachment.sizeBytes, 400000) : null,
+          durationSec:
+            body.durationSec !== undefined
+              ? Math.min(120, Math.max(0, Math.round(body.durationSec)))
+              : null,
+          voiceEffect: body.voiceEffect ?? null,
+          inviteGameId: body.inviteGameId ?? null,
+          inviteGameType: body.inviteGameType ?? null,
+          deleted: false,
+          pinned: false,
+          readBy: [me.uid],
+        });
+        await tx
+          .update(chats)
+          .set({
+            lastMessageText: preview,
+            lastMessageSenderId: me.uid,
+            lastMessageAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(chats.id, chatId));
+
+        const recipients = chat.memberIds.filter((id) => id !== me.uid).slice(0, 10);
+        if (recipients.length > 0) {
+          await tx.insert(alerts).values(
+            recipients.map((rUid) => ({
+              id: newId('alrt'),
+              recipientUid: rUid,
+              fromUid: me.uid,
+              fromName: me.name.slice(0, 60),
+              fromInitial: me.avatarGlyph.slice(0, 1).toUpperCase() || 'C',
+              text: preview.slice(0, 120),
+              read: false,
+              targetScreen: 'chat',
+              targetId: chatId,
+            }))
+          );
+        }
+      });
+
+      broadcastTopicUpdate(`messages:${chatId}`, chat.memberIds);
+      broadcastTopicUpdate('chats', chat.memberIds);
+      broadcastTopicUpdate(
+        'alerts',
+        chat.memberIds.filter((id) => id !== me.uid)
+      );
+
+      res.status(201).json({ id: msgId });
+    } catch (err) {
+      console.error('Send message failed:', err);
+      res.status(500).json({ error: 'Could not send message.' });
+    }
+  });
+
+  app.get('/api/chats/:chatId/attachments/:attachmentId', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const attachmentId = String(req.params.attachmentId || '');
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      const rows = await db
+        .select()
+        .from(attachments)
+        .where(and(eq(attachments.id, attachmentId), eq(attachments.chatId, chatId)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) {
+        res.json({ dataUrl: null, signedUrl: null });
+        return;
+      }
+      if (row.storageBucket && row.storageKey && !row.dataUrl) {
+        const signedUrl = await getAttachmentSignedReadUrl(row.storageBucket, row.storageKey, 300);
+        res.json({ dataUrl: null, signedUrl });
+        return;
+      }
+      res.json({ dataUrl: row.dataUrl ?? null, signedUrl: null });
+    } catch (err) {
+      console.error('Attachment fetch failed:', err);
+      res.status(500).json({ error: 'Could not load attachment.' });
+    }
+  });
+
+  app.post('/api/chats/:chatId/messages/:messageId/read', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      const rows = await db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.id, messageId), eq(messages.chatId, chatId)))
+        .limit(1);
+      const msg = rows[0];
+      if (msg && !msg.readBy.includes(me.uid)) {
+        await db
+          .update(messages)
+          .set({ readBy: [...msg.readBy, me.uid] })
+          .where(eq(messages.id, messageId));
+      }
+      broadcastTopicUpdate(`messages:${chatId}`);
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
+  app.patch('/api/chats/:chatId/messages/:messageId/pin', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    const { pinned } = req.body as { pinned?: boolean };
+    if (typeof pinned !== 'boolean') {
+      res.status(400).json({ error: 'Invalid pin value.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0 || !['owner', 'admin', 'moderator'].includes(myMem[0].role)) {
+        res.status(403).json({ error: 'Moderators only.' });
+        return;
+      }
+      await db
+        .update(messages)
+        .set({ pinned })
+        .where(and(eq(messages.id, messageId), eq(messages.chatId, chatId)));
+      broadcastTopicUpdate(`messages:${chatId}`);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Pin message failed:', err);
+      res.status(500).json({ error: 'Could not update pin.' });
+    }
+  });
+
+  app.delete('/api/chats/:chatId/messages/:messageId', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const chatId = String(req.params.chatId || '');
+    const messageId = String(req.params.messageId || '');
+    try {
+      const db = getDb();
+      const myMem = await db
+        .select()
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid)))
+        .limit(1);
+      if (myMem.length === 0) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      const msgRows = await db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.id, messageId), eq(messages.chatId, chatId)))
+        .limit(1);
+      const msg = msgRows[0];
+      if (!msg) {
+        res.status(404).json({ error: 'Message not found.' });
+        return;
+      }
+      const isMod = ['owner', 'admin', 'moderator'].includes(myMem[0].role);
+      if (msg.senderId !== me.uid && !isMod) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      await db
+        .update(messages)
+        .set({ deleted: true, text: 'Message removed' })
+        .where(eq(messages.id, messageId));
+      broadcastTopicUpdate(`messages:${chatId}`);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Delete message failed:', err);
+      res.status(500).json({ error: 'Could not delete message.' });
+    }
+  });
+
+  // ---------- Rooms Routes ----------
+  app.get('/api/rooms', requireAuth, async (_req, res) => {
+    try {
+      const rows = await getDb().select().from(rooms).orderBy(desc(rooms.createdAt)).limit(30);
+      res.json({ rooms: rows });
+    } catch (err) {
+      console.error('Rooms fetch failed:', err);
+      res.status(500).json({ error: 'Could not load rooms.' });
+    }
+  });
+
+  app.post('/api/rooms', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { title, kind, videoUrl } = req.body as { title?: string; kind?: string; videoUrl?: string };
+    const cleanTitle = (title ?? '').trim().slice(0, 80);
+    if (cleanTitle.length < 2 || !kind || !VALID_ROOM_KINDS.has(kind)) {
+      res.status(400).json({ error: 'Enter a valid room title and type.' });
+      return;
+    }
+    try {
+      const id = newId('room');
+      await getDb().insert(rooms).values({
+        id,
+        title: cleanTitle,
+        subtitle: kind === 'watch' ? `Hosted by ${me.name}` : '1 person inside',
+        kind,
+        hostId: me.uid,
+        hostName: me.name.slice(0, 60),
+        peopleCount: 1,
+        isPlaying: kind === 'watch',
+        positionSec: 0,
+        videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
+      });
+      broadcastTopicUpdate('rooms');
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('Create room failed:', err);
+      res.status(500).json({ error: 'Could not create room.' });
+    }
+  });
+
+  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req, res) => {
+    const roomId = String(req.params.roomId || '');
+    const { isPlaying, positionSec } = req.body as { isPlaying?: boolean; positionSec?: number };
+    if (typeof isPlaying !== 'boolean') {
+      res.status(400).json({ error: 'Invalid playback payload.' });
+      return;
+    }
+    try {
+      await getDb()
+        .update(rooms)
+        .set({
+          isPlaying,
+          positionSec: Math.max(0, Math.round(Number(positionSec ?? 0))),
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, roomId));
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Playback update failed:', err);
+      res.status(500).json({ error: 'Could not update playback.' });
+    }
+  });
+
+  app.get('/api/rooms/:roomId/messages', requireAuth, async (req, res) => {
+    const roomId = String(req.params.roomId || '');
+    try {
+      const rows = await getDb()
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, roomId))
+        .orderBy(asc(roomMessages.createdAt))
+        .limit(80);
+      res.json({ messages: rows });
+    } catch (err) {
+      console.error('Room messages failed:', err);
+      res.status(500).json({ error: 'Could not load room chat.' });
+    }
+  });
+
+  app.post('/api/rooms/:roomId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    const { text } = req.body as { text?: string };
+    const clean = (text ?? '').trim().slice(0, 400);
+    if (!clean) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+    try {
+      await getDb().insert(roomMessages).values({
+        id: newId('rmsg'),
+        roomId,
+        senderId: me.uid,
+        senderName: me.name.slice(0, 60),
+        text: clean,
+      });
+      broadcastTopicUpdate(`room_messages:${roomId}`);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      console.error('Room message failed:', err);
+      res.status(500).json({ error: 'Could not send room message.' });
+    }
+  });
+
+  // ---------- Events Routes ----------
+  app.get('/api/events', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      const db = getDb();
+      const evRows = await db.select().from(events).orderBy(desc(events.createdAt)).limit(40);
+      const rsvpRows = await db
+        .select({ eventId: eventRsvps.eventId })
+        .from(eventRsvps)
+        .where(eq(eventRsvps.uid, me.uid));
+      res.json({
+        events: evRows,
+        goingIds: rsvpRows.map((r) => r.eventId),
+      });
+    } catch (err) {
+      console.error('Events list failed:', err);
+      res.status(500).json({ error: 'Could not load events.' });
+    }
+  });
+
+  app.post('/api/events', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { title, schedule, location } = req.body as {
+      title?: string;
+      schedule?: string;
+      location?: string;
+    };
+    const t = (title ?? '').trim().slice(0, 80);
+    const s = (schedule ?? '').trim().slice(0, 80);
+    const l = (location ?? '').trim().slice(0, 80);
+    if (!t || !s || !l) {
+      res.status(400).json({ error: 'Fill in title, date/time, and location.' });
+      return;
+    }
+    try {
+      const id = newId('evt');
+      await getDb().transaction(async (tx) => {
+        await tx.insert(events).values({
+          id,
+          title: t,
+          schedule: s,
+          location: l,
+          creatorId: me.uid,
+          attendeeCount: 1,
+        });
+        await tx.insert(eventRsvps).values({
+          eventId: id,
+          uid: me.uid,
+          displayName: me.name.slice(0, 60),
+          status: 'going',
+        });
+      });
+      broadcastTopicUpdate('events');
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('Create event failed:', err);
+      res.status(500).json({ error: 'Could not create event.' });
+    }
+  });
+
+  app.post('/api/events/:eventId/rsvp', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const eventId = String(req.params.eventId || '');
+    const { currentlyGoing } = req.body as { currentlyGoing?: boolean };
+    try {
+      const db = getDb();
+      await db.transaction(async (tx) => {
+        if (currentlyGoing) {
+          const deleted = await tx
+            .delete(eventRsvps)
+            .where(and(eq(eventRsvps.eventId, eventId), eq(eventRsvps.uid, me.uid)))
+            .returning();
+          if (deleted.length > 0) {
+            await tx
+              .update(events)
+              .set({ attendeeCount: sql`GREATEST(0, ${events.attendeeCount} - 1)` })
+              .where(eq(events.id, eventId));
+          }
+        } else {
+          const inserted = await tx
+            .insert(eventRsvps)
+            .values({
+              eventId,
+              uid: me.uid,
+              displayName: me.name.slice(0, 60),
+              status: 'going',
+            })
+            .onConflictDoNothing()
+            .returning();
+          if (inserted.length > 0) {
+            await tx
+              .update(events)
+              .set({ attendeeCount: sql`${events.attendeeCount} + 1` })
+              .where(eq(events.id, eventId));
+          }
+        }
+      });
+      broadcastTopicUpdate('events');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Toggle RSVP failed:', err);
+      res.status(500).json({ error: 'Could not update RSVP.' });
+    }
+  });
+
+  // ---------- Alerts Routes ----------
+  app.get('/api/alerts', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      const rows = await getDb()
+        .select()
+        .from(alerts)
+        .where(eq(alerts.recipientUid, me.uid))
+        .orderBy(desc(alerts.createdAt))
+        .limit(40);
+      res.json({ alerts: rows });
+    } catch (err) {
+      console.error('Alerts fetch failed:', err);
+      res.status(500).json({ error: 'Could not load alerts.' });
+    }
+  });
+
+  app.post('/api/alerts/read-all', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      await getDb()
+        .update(alerts)
+        .set({ read: true })
+        .where(eq(alerts.recipientUid, me.uid));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Mark all alerts read failed:', err);
+      res.status(500).json({ error: 'Could not update alerts.' });
+    }
+  });
+
+  app.post('/api/alerts/:alertId/read', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const alertId = String(req.params.alertId || '');
+    try {
+      await getDb()
+        .update(alerts)
+        .set({ read: true })
+        .where(and(eq(alerts.id, alertId), eq(alerts.recipientUid, me.uid)));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Mark alert read failed:', err);
+      res.status(500).json({ error: 'Could not update alert.' });
+    }
+  });
+
+  // ---------- Multiplayer Games Routes ----------
+  app.get('/api/games', requireAuth, async (_req, res) => {
+    try {
+      const rows = await getDb()
+        .select()
+        .from(games)
+        .orderBy(desc(games.updatedAt))
+        .limit(25);
+      res.json({ games: rows });
+    } catch (err) {
+      console.error('Games fetch failed:', err);
+      res.status(500).json({ error: 'Could not load games.' });
+    }
+  });
+
+  app.post('/api/games', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { type, initialBoard, chatId } = req.body as {
+      type?: string;
+      initialBoard?: string;
+      chatId?: string;
+    };
+    if (!type || !VALID_GAME_TYPES.has(type) || typeof initialBoard !== 'string') {
+      res.status(400).json({ error: 'Invalid game parameters.' });
+      return;
+    }
+    try {
+      const id = newId('game');
+      await getDb().insert(games).values({
+        id,
+        type,
+        chatId: chatId ?? null,
+        creatorId: me.uid,
+        creatorName: me.name.slice(0, 60),
+        status: 'waiting',
+        turnUid: me.uid,
+        boardState: initialBoard.slice(0, 400),
+      });
+      broadcastTopicUpdate('games');
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('Create game failed:', err);
+      res.status(500).json({ error: 'Could not create game.' });
+    }
+  });
+
+  app.post('/api/games/:gameId/join', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const db = getDb();
+      const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
+      const game = rows[0];
+      if (!game || game.status !== 'waiting' || game.creatorId === me.uid) {
+        res.status(400).json({ error: 'Game cannot be joined.' });
+        return;
+      }
+      await db
+        .update(games)
+        .set({
+          opponentId: me.uid,
+          opponentName: me.name.slice(0, 60),
+          status: 'active',
+          turnUid: me.uid,
+          updatedAt: new Date(),
+        })
+        .where(eq(games.id, gameId));
+      broadcastTopicUpdate('games', [game.creatorId, me.uid]);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Join game failed:', err);
+      res.status(500).json({ error: 'Could not join game.' });
+    }
+  });
+
+  app.post('/api/games/:gameId/move', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    const { boardState, nextTurnUid, status, winnerUid } = req.body as {
+      boardState?: string;
+      nextTurnUid?: string;
+      status?: string;
+      winnerUid?: string;
+    };
+    if (
+      typeof boardState !== 'string' ||
+      typeof nextTurnUid !== 'string' ||
+      (status !== 'active' && status !== 'finished')
+    ) {
+      res.status(400).json({ error: 'Invalid move payload.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
+      const game = rows[0];
+      if (!game || game.status !== 'active' || game.turnUid !== me.uid) {
+        res.status(403).json({ error: 'Not your turn.' });
+        return;
+      }
+      const validPlayers = new Set(
+        [game.creatorId, game.opponentId].filter((v): v is string => typeof v === 'string' && v.length > 0)
+      );
+      if (!validPlayers.has(nextTurnUid) || (winnerUid && !validPlayers.has(winnerUid))) {
+        res.status(400).json({ error: 'Invalid player reference.' });
+        return;
+      }
+      await db
+        .update(games)
+        .set({
+          boardState: boardState.slice(0, 400),
+          turnUid: nextTurnUid,
+          status,
+          winnerUid: winnerUid ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(games.id, gameId));
+      broadcastTopicUpdate('games', Array.from(validPlayers));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Submit game move failed:', err);
+      res.status(500).json({ error: 'Could not submit move.' });
+    }
+  });
+
+  // ---------- Starter Rooms & Events Seed ----------
+  app.post('/api/starter-seed', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    try {
+      const db = getDb();
+      await db.transaction(async (tx) => {
+        await tx
+          .insert(rooms)
+          .values([
+            {
+              id: 'study_lounge',
+              title: 'Study lounge',
+              subtitle: 'Quiet focus & live chat',
+              kind: 'lounge',
+              hostId: me.uid,
+              hostName: me.name,
+              peopleCount: 1,
+              isPlaying: false,
+              positionSec: 0,
+            },
+            {
+              id: 'movie_night',
+              title: 'Movie night',
+              subtitle: 'Synced terrace projector',
+              kind: 'watch',
+              hostId: me.uid,
+              hostName: me.name,
+              peopleCount: 1,
+              isPlaying: true,
+              positionSec: 0,
+            },
+            {
+              id: 'tech_fest_live',
+              title: 'Tech fest, day 1',
+              subtitle: 'Auditorium main stage',
+              kind: 'live',
+              hostId: me.uid,
+              hostName: me.name,
+              peopleCount: 1,
+              isPlaying: false,
+              positionSec: 0,
+            },
+          ])
+          .onConflictDoNothing();
+
+        await tx
+          .insert(events)
+          .values([
+            {
+              id: 'hack_night',
+              title: 'Hack night',
+              schedule: 'Fri 8 Jan, 6 pm',
+              location: 'Lab 2',
+              creatorId: me.uid,
+              attendeeCount: 1,
+            },
+            {
+              id: 'open_mic',
+              title: 'Open mic',
+              schedule: 'Sat 16 Jan, 5 pm',
+              location: 'Auditorium',
+              creatorId: me.uid,
+              attendeeCount: 1,
+            },
+            {
+              id: 'football_finals',
+              title: 'Football finals',
+              schedule: 'Sun 24 Jan, 4 pm',
+              location: 'Ground',
+              creatorId: me.uid,
+              attendeeCount: 1,
+            },
+          ])
+          .onConflictDoNothing();
+      });
+      broadcastTopicUpdate('rooms');
+      broadcastTopicUpdate('events');
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Starter seed failed:', err);
+      res.status(500).json({ error: 'Could not load starter rooms and events.' });
+    }
+  });
+
+  // ---------- Neon Realtime Sealed Query Issuer ----------
+  const VALID_SEAL_TOPICS = new Set<SealableTopic>([
+    'chats',
+    'messages',
+    'alerts',
+    'games',
+    'rooms',
+    'room_messages',
+  ]);
+
+  app.post('/api/realtime/seal', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const { topic, targetId } = req.body as { topic?: string; targetId?: string };
+    if (!topic || !VALID_SEAL_TOPICS.has(topic as SealableTopic)) {
+      res.status(400).json({ error: 'Invalid realtime topic.' });
+      return;
+    }
+    try {
+      const sealed = await sealRealtimeTopicQuery({
+        topic: topic as SealableTopic,
+        uid: me.uid,
+        targetId: typeof targetId === 'string' ? targetId.trim() : undefined,
+      });
+      res.json({ sealed });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'Forbidden') {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+      console.error('Realtime seal failed:', err);
+      res.status(500).json({ error: 'Could not seal realtime query.' });
+    }
+  });
+
+  return app;
+}

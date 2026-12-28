@@ -30,7 +30,7 @@ import {
   type DbChatMember,
   type DbMessage,
   type DbUserPublic,
-} from '../firebase/service';
+} from '../services/api';
 import {
   decryptMessage,
   deriveSharedAesKey,
@@ -200,7 +200,7 @@ export function LiveConversation({
       .filter((m) => m.senderId !== me.uid && !m.readBy.includes(me.uid))
       .slice(-10);
     for (const m of unread) {
-      markMessageReadDb(chat.id, m.id, me.uid);
+      markMessageReadDb(chat.id, m.id);
     }
   }, [messages, me.uid, chat.id, readReceiptsEnabled]);
 
@@ -580,6 +580,8 @@ export function LiveConversation({
                         <a
                           href={loadedUrl}
                           download={msg.fileName || 'document'}
+                          target={loadedUrl.startsWith('http') ? '_blank' : undefined}
+                          rel={loadedUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
                           className={`inline-flex h-8 items-center justify-center rounded-[10px] px-3 text-[12.5px] font-semibold ${
                             isMe
                               ? 'bg-white/20 text-white hover:bg-white/30'

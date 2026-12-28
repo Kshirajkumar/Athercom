@@ -4,6 +4,7 @@ import {
   buildGroupInviteUrl,
   buildInviteMessage,
   buildProfileInviteUrl,
+  buildSharePreviewMeta,
   buildSmsInviteUrl,
   buildTelegramInviteUrl,
   buildWhatsAppInviteUrl,
@@ -110,11 +111,35 @@ test('sanitizePhoneDigits strips punctuation and whitespace', () => {
 
 test('formatAuthError gives actionable message for unauthorized-domain', () => {
   const msg = formatAuthError(
-    new Error('Firebase: Error (auth/unauthorized-domain).'),
+    new Error('origin_mismatch'),
     'athercom.vercel.app'
   );
   assert.ok(msg.includes('athercom.vercel.app'));
-  assert.ok(msg.includes('Authorized domains'));
+  assert.ok(msg.includes('Authorized JavaScript origins'));
   assert.equal(isUnauthorizedDomainError(msg), true);
+});
+
+test('buildSharePreviewMeta formats default, personal invite, and group invite previews', () => {
+  const base = buildSharePreviewMeta({ origin: 'https://athercom.vercel.app/' });
+  assert.equal(base.domain, 'athercom.vercel.app');
+  assert.equal(base.imageUrl, 'https://athercom.vercel.app/og-preview.jpg');
+  assert.ok(base.title.includes('Meet Campus Chat'));
+
+  const person = buildSharePreviewMeta({
+    origin: 'https://athercom.vercel.app',
+    addUid: 'usr_123',
+    refHandle: 'kshiraj',
+    senderName: 'Kshiraj',
+  });
+  assert.ok(person.title.includes('Kshiraj'));
+  assert.ok(person.url.includes('add=usr_123'));
+
+  const grp = buildSharePreviewMeta({
+    origin: 'https://athercom.vercel.app',
+    joinId: 'grp_99',
+    groupName: 'Finals Prep',
+  });
+  assert.ok(grp.title.includes('Finals Prep'));
+  assert.ok(grp.url.includes('join=grp_99'));
 });
 

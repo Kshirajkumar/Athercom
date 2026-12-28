@@ -15,9 +15,10 @@ import {
   Smartphone,
   UserSearch,
 } from 'lucide-react';
-import type { DbUserPublic } from '../firebase/service';
+import type { DbUserPublic } from '../services/api';
 import {
   buildProfileInviteUrl,
+  buildSharePreviewMeta,
   buildSmsInviteUrl,
   buildTelegramInviteUrl,
   buildWhatsAppInviteUrl,
@@ -56,7 +57,7 @@ export function PersonalQrPreview({
   size?: number;
 }) {
   const [dataUrl, setDataUrl] = useState<string>('');
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://campuschat.app';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://athercom.vercel.app';
   const inviteUrl = useMemo(() => buildProfileInviteUrl(origin, uid, username), [origin, uid, username]);
 
   useEffect(() => {
@@ -145,10 +146,20 @@ export function QrContactsHub({
   const activeSenderPhone = includeMyPhone ? (myPhoneInput.trim() || myPhone) : '';
   const targetFriendPhone = normalizePhoneWithCode(friendDialCode, phoneInput);
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://campuschat.app';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://athercom.vercel.app';
   const inviteUrl = useMemo(
     () => buildProfileInviteUrl(origin, me.uid, me.username),
     [origin, me.uid, me.username]
+  );
+  const sharePreview = useMemo(
+    () =>
+      buildSharePreviewMeta({
+        origin,
+        addUid: me.uid,
+        refHandle: me.username,
+        senderName: me.name,
+      }),
+    [origin, me.uid, me.username, me.name]
   );
 
   const canPickDeviceContacts =
@@ -553,8 +564,38 @@ export function QrContactsHub({
 
       {tab === 'invite' && (
         <div className="flex flex-col gap-3.5 pt-1">
-          <p className="m-0 text-[13px] leading-relaxed text-[var(--label-secondary)]">
-            Send your personal invite link on WhatsApp or Telegram. When friends open it and create their account, your profile opens automatically so you can save each other and message right away.
+          {/* WhatsApp / Telegram-style live Share Link Preview */}
+          <div
+            aria-label="Share link preview"
+            className="overflow-hidden rounded-[16px] border border-[var(--glass-border)] bg-[var(--glass-bg)] shadow-[var(--glass-highlight)]"
+          >
+            <div className="flex items-stretch gap-3 p-2.5 sm:p-3">
+              <img
+                src="/og-preview.jpg"
+                alt="Campus Chat link preview thumbnail"
+                className="h-[74px] w-[108px] shrink-0 rounded-[10px] border border-[var(--separator)] object-cover sm:h-[82px] sm:w-[122px]"
+              />
+              <div className="flex min-w-0 flex-1 flex-col justify-center">
+                <div className="truncate text-[13.5px] font-bold leading-snug text-[var(--label)]">
+                  {sharePreview.title}
+                </div>
+                <p className="m-0 mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-[var(--label-secondary)]">
+                  {sharePreview.description}
+                </p>
+                <div className="mt-1 truncate text-[11px] font-medium text-[var(--label-tertiary)]">
+                  {sharePreview.domain}
+                </div>
+              </div>
+            </div>
+            <div className="border-t border-[var(--separator)] bg-black/[0.025] px-3 py-1.5 dark:bg-white/[0.03]">
+              <div className="truncate font-mono-tabular text-[11.5px] text-[var(--accent-text)]">
+                {inviteUrl}
+              </div>
+            </div>
+          </div>
+
+          <p className="m-0 text-[12.5px] leading-relaxed text-[var(--label-secondary)]">
+            Send your link on WhatsApp or Telegram. Friends see this preview card and can join your contacts in one tap.
           </p>
 
           {/* User's own phone setup for invites */}

@@ -10,9 +10,10 @@ import {
   type DbChatMember,
   type DbContact,
   type DbUserPublic,
-} from '../firebase/service';
+} from '../services/api';
 import {
   buildGroupInviteUrl,
+  buildSharePreviewMeta,
   buildTelegramInviteUrl,
   buildWhatsAppInviteUrl,
 } from '../utils/qrInvite';
@@ -60,9 +61,17 @@ export function LiveGroupInfo({
     setShowAnnouncement(true);
   };
 
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://athercom.vercel.app';
+  const groupInviteUrl = buildGroupInviteUrl(origin, chat.id, chat.name);
+  const groupSharePreview = buildSharePreviewMeta({
+    origin,
+    joinId: chat.id,
+    groupName: chat.name,
+  });
+
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/?join=${chat.id}`);
+      await navigator.clipboard.writeText(groupInviteUrl);
     } catch {
       // Ignore sandbox clipboard restriction
     }
@@ -76,9 +85,6 @@ export function LiveGroupInfo({
       m.role === 'member' ? 'moderator' : m.role === 'moderator' ? 'admin' : 'member';
     await updateMemberRoleDb(chat.id, m.uid, nextRole, m.muted);
   };
-
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://campuschat.app';
-  const groupInviteUrl = buildGroupInviteUrl(origin, chat.id, chat.name);
   const memberUidSet = new Set(members.map((m) => m.uid));
   const addableSavedContacts = savedContacts.filter((c) => !c.blocked && !memberUidSet.has(c.contactUid));
   const savedUidSet = new Set(savedContacts.map((c) => c.contactUid));
@@ -147,6 +153,31 @@ export function LiveGroupInfo({
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Telegram</span>
           </a>
+        </div>
+      </div>
+
+      {/* Group invite share preview card */}
+      <div
+        aria-label="Group invite link preview"
+        className="overflow-hidden rounded-[16px] border border-[var(--glass-border)] bg-[var(--glass-bg)] shadow-[var(--glass-highlight)]"
+      >
+        <div className="flex items-stretch gap-3 p-3">
+          <img
+            src="/og-preview.jpg"
+            alt="Campus Chat link preview thumbnail"
+            className="h-[68px] w-[100px] shrink-0 rounded-[10px] border border-[var(--separator)] object-cover sm:h-[74px] sm:w-[114px]"
+          />
+          <div className="flex min-w-0 flex-1 flex-col justify-center">
+            <div className="truncate text-[13.5px] font-bold leading-snug text-[var(--label)]">
+              {groupSharePreview.title}
+            </div>
+            <p className="m-0 mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-[var(--label-secondary)]">
+              {groupSharePreview.description}
+            </p>
+            <div className="mt-1 truncate text-[11px] font-medium text-[var(--label-tertiary)]">
+              {groupSharePreview.domain}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -326,7 +357,7 @@ export function LiveGroupInfo({
                 variant="destructive"
                 size="sm"
                 onClick={async () => {
-                  await leaveGroupChatDb(chat.id, me.uid);
+                  await leaveGroupChatDb(chat.id);
                   onLeftGroup();
                 }}
               >

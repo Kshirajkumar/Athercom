@@ -200,34 +200,92 @@ export function formatAuthError(error: unknown, hostname?: string): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   const host = hostname?.trim() || 'this domain';
 
-  if (raw.includes('auth/unauthorized-domain')) {
-    return `Sign-in is blocked because "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, then refresh.`;
+  if (raw.includes('unauthorized-domain') || raw.includes('origin_mismatch')) {
+    return `Sign-in was rejected for "${host}". Add "${host}" under Authorized JavaScript origins in Google Cloud Console OAuth credentials, then refresh.`;
   }
-  if (raw.includes('auth/popup-blocked')) {
-    return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+  if (raw.includes('DATABASE_URL') || raw.includes('not configured')) {
+    return 'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.';
   }
-  if (raw.includes('auth/popup-closed-by-user')) {
-    return 'Google sign-in was cancelled before finishing.';
-  }
-  if (raw.includes('auth/operation-not-allowed')) {
-    return 'This sign-in method is not enabled yet. Enable it in Firebase Console → Authentication → Sign-in method.';
-  }
-  if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
+  if (raw.includes('invalid-credential') || raw.includes('Incorrect email or password')) {
     return 'Incorrect email or password. Please try again.';
   }
-  if (raw.includes('auth/email-already-in-use')) {
+  if (raw.includes('email-already-in-use') || raw.includes('already exists')) {
     return 'An account already exists with this email address. Switch to Log in instead.';
   }
-  if (raw.includes('auth/network-request-failed')) {
-    return 'Network error while contacting Firebase. Check your internet connection and try again.';
-  }
-  if (raw.includes('auth/too-many-requests')) {
-    return 'Too many attempts. Please wait a moment and try again.';
+  if (raw.includes('Failed to fetch') || raw.includes('NetworkError')) {
+    return 'Network error while reaching the server. Check your internet connection and try again.';
   }
   return raw || 'Sign-in failed. Please try again.';
 }
 
 export function isUnauthorizedDomainError(message: string): boolean {
   const lower = message.toLowerCase();
-  return lower.includes('unauthorized-domain') || lower.includes('not authorized in firebase');
+  return lower.includes('unauthorized-domain') || lower.includes('authorized javascript origins');
+}
+
+export interface SharePreviewMeta {
+  title: string;
+  description: string;
+  url: string;
+  domain: string;
+  imageUrl: string;
+  siteName: string;
+}
+
+export function buildSharePreviewMeta(params: {
+  origin?: string;
+  addUid?: string;
+  refHandle?: string;
+  senderName?: string;
+  joinId?: string;
+  groupName?: string;
+}): SharePreviewMeta {
+  const rawOrigin = (params.origin || 'https://athercom.vercel.app').trim().replace(/\/+$/, '');
+  let domain = 'athercom.vercel.app';
+  try {
+    domain = new URL(rawOrigin).host || domain;
+  } catch {
+    // Keep default domain
+  }
+
+  const imageUrl = `${rawOrigin}/og-preview.jpg`;
+  const joinId = params.joinId?.trim();
+  const groupName = params.groupName?.trim().slice(0, 48);
+  const addUid = params.addUid?.trim();
+  const refHandle = params.refHandle?.trim().replace(/^@+/, '').slice(0, 20);
+  const senderName = params.senderName?.trim().slice(0, 48);
+
+  if (joinId) {
+    const label = groupName || 'a study group';
+    return {
+      title: `Join "${label}" on Campus Chat`,
+      description: `Open this invite link to join ${label} for private messaging, voice notes, shared files, and multiplayer games on Campus Chat.`,
+      url: buildGroupInviteUrl(rawOrigin, joinId, groupName),
+      domain,
+      imageUrl,
+      siteName: 'Campus Chat',
+    };
+  }
+
+  if (addUid) {
+    const who = senderName || (refHandle ? `@${refHandle}` : 'a friend');
+    return {
+      title: `Connect with ${who} on Campus Chat`,
+      description: `Open this invite link to create your Campus Chat account, save ${who} to contacts, and start end-to-end encrypted messaging.`,
+      url: buildProfileInviteUrl(rawOrigin, addUid, refHandle),
+      domain,
+      imageUrl,
+      siteName: 'Campus Chat',
+    };
+  }
+
+  return {
+    title: 'Meet Campus Chat. Encrypted chats, rooms & games in one place.',
+    description:
+      'Campus Chat brings private end-to-end encrypted 1:1 chats, voice notes, study groups, live rooms, and multiplayer games together.',
+    url: `${rawOrigin}/`,
+    domain,
+    imageUrl,
+    siteName: 'Campus Chat',
+  };
 }
