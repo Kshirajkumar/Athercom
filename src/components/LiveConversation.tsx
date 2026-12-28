@@ -259,6 +259,7 @@ export function LiveConversation({
   showBackButton = true,
 }: LiveConversationProps) {
   const [messages, setMessages] = useState<DbMessage[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(true);
   const [members, setMembers] = useState<DbChatMember[]>([]);
   const [decryptedMap, setDecryptedMap] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, string>>({});
@@ -297,6 +298,8 @@ export function LiveConversation({
     chat.ownerId === me.uid;
 
   useEffect(() => {
+    setMessages([]);
+    setMessagesLoading(true);
     setReactions(loadReactions(chat.id));
     setPendingMessages([]);
     setReplyTarget(null);
@@ -332,6 +335,7 @@ export function LiveConversation({
       }
       seenMessageIdsRef.current = nextIds;
       setMessages(nextMessages);
+      setMessagesLoading(false);
     });
     const unsubMembers = subscribeToChatMembers(chat.id, setMembers);
     return () => {
@@ -709,7 +713,12 @@ export function LiveConversation({
 
       {/* Luminous message feed */}
       <div className="soft-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-5 sm:px-6">
-        {messages.length === 0 ? (
+        {messagesLoading ? (
+          <div className="chat-message-skeletons w-full max-w-[720px] self-center" role="status" aria-label="Loading messages">
+            <div className="mb-5 flex items-center gap-2"><span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-fill)]"/><span className="text-[11px] font-medium text-[var(--label-tertiary)]">Syncing conversation</span></div>
+            {['start','end','start','end'].map((side,i)=><div key={i} className={'mb-3 flex '+(side==='end'?'justify-end':'justify-start')}><div className={'skeleton-shimmer '+(['w-[62%] h-14','w-[70%] h-16','w-[48%] h-12','w-[55%] h-14'][i])+' rounded-[20px] '+(side==='end'?'rounded-br-md':'rounded-bl-md')+' px-4 py-3'}><div className="h-2 w-2/3 rounded-full bg-white/25"/><div className="mt-2 h-2 w-1/2 rounded-full bg-white/20"/></div></div>)}
+          </div>
+        ) : messages.length === 0 ? (
           <EmptyState
             icon={
               isEncryptedDirect ? (
