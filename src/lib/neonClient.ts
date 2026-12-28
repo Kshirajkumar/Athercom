@@ -120,35 +120,33 @@ export async function neonSignUpEmail(
   email: string,
   password: string,
   name: string
-): Promise<string> {
+): Promise<void> {
   const auth = getNeonAuth();
   if (!auth) throw new Error('Neon Auth is not configured.');
-  const res = await auth.adapter.signUp.email({ email, password, name });
-  if (res?.error) {
-    const msg = res.error.message || '';
-    if (!msg.toLowerCase().includes('already') && !msg.toLowerCase().includes('exist')) {
-      throw new Error(msg || 'Could not create Neon Auth account.');
+  const result = await auth.adapter.signUp.email({ email, password, name });
+  if (result?.error) {
+    const message = result.error.message || '';
+    if (!/already|exist|registered/i.test(message)) {
+      throw new Error(message || 'Could not create your account.');
     }
+    const resend = await auth.emailOtp.sendVerificationOtp({ email, type: 'email-verification' });
+    if (resend?.error) throw new Error(resend.error.message || 'Could not send a verification code.');
   }
-  let token: string | null = null;
-  try {
-    await auth.adapter.signIn.email({ email, password });
-  } catch {
-    // Ignore if already signed in
-  }
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      token = await auth.getJWTToken();
-      if (token) break;
-    } catch {
-      // Retry
-    }
-    await new Promise((r) => setTimeout(r, 600));
-  }
-  if (!token) {
-    throw new Error('Account created in Neon Auth. Please click Log In to sign in with your email and password.');
-  }
-  return token;
+}
+
+export async function neonVerifyEmailOtp(email: string, otp: string, password: string): Promise<string> {
+  const auth = getNeonAuth();
+  if (!auth) throw new Error('Neon Auth is not configured.');
+  const result = await auth.emailOtp.verifyEmail({ email, otp });
+  if (result?.error) throw new Error(result.error.message || 'The verification code is invalid or expired.');
+  return neonSignInEmail(email, password);
+}
+
+export async function neonResendEmailVerification(email: string): Promise<void> {
+  const auth = getNeonAuth();
+  if (!auth) throw new Error('Neon Auth is not configured.');
+  const result = await auth.emailOtp.sendVerificationOtp({ email, type: 'email-verification' });
+  if (result?.error) throw new Error(result.error.message || 'Could not resend the verification code.');
 }
 
 export async function neonSignInWithGoogle(): Promise<void> {
