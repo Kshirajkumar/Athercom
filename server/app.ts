@@ -12,6 +12,7 @@ import {
   events,
   games,
   messages,
+  roomMembers,
   roomMessages,
   rooms,
   userPrivate,
@@ -1874,17 +1875,25 @@ export function createApiApp() {
     }
     try {
       const id = newId('room');
-      await getDb().insert(rooms).values({
-        id,
-        title: cleanTitle,
-        subtitle: kind === 'watch' ? `Hosted by ${me.name}` : '1 person inside',
-        kind,
-        hostId: me.uid,
-        hostName: me.name.slice(0, 60),
-        peopleCount: 1,
-        isPlaying: kind === 'watch',
-        positionSec: 0,
-        videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
+      await getDb().transaction(async (tx) => {
+        await tx.insert(rooms).values({
+          id,
+          title: cleanTitle,
+          subtitle: kind === 'watch' ? `Hosted by ${me.name}` : '1 person inside',
+          kind,
+          hostId: me.uid,
+          hostName: me.name.slice(0, 60),
+          peopleCount: 1,
+          isPlaying: kind === 'watch',
+          positionSec: 0,
+          videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
+        });
+        await tx.insert(roomMembers).values({
+          roomId: id,
+          uid: me.uid,
+          displayName: me.name.slice(0, 60),
+          role: 'host',
+        });
       });
       broadcastTopicUpdate('rooms');
       res.status(201).json({ id });
@@ -1924,10 +1933,56 @@ export function createApiApp() {
     }
   });
 
-  app.get('/api/rooms/:roomId/messages', requireAuth, async (req, res) => {
+
+  app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '').trim();
+    if (!roomId || roomId.length > 128) {
+      res.status(400).json({ error: 'Invalid room.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const room = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, roomId)).limit(1);
+      if (!room[0]) {
+        res.status(404).json({ error: 'Room not found.' });
+        return;
+      }
+      let joined = false;
+      await db.transaction(async (tx) => {
+        const inserted = await tx.insert(roomMembers).values({
+          roomId,
+          uid: me.uid,
+          displayName: me.name.slice(0, 60),
+          role: 'member',
+        }).onConflictDoNothing().returning({ uid: roomMembers.uid });
+        joined = inserted.length > 0;
+        if (joined) {
+          await tx.update(rooms)
+            .set({ peopleCount: sql`${rooms.peopleCount} + 1`, updatedAt: new Date() })
+            .where(eq(rooms.id, roomId));
+        }
+      });
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true, joined });
+    } catch (err) {
+      console.error('Join room failed:', err);
+      res.status(500).json({ error: 'Could not join room.' });
+    }
+  });
+
+  app.get('/api/rooms/:roomId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
     const roomId = String(req.params.roomId || '');
     try {
-      const rows = await getDb()
+      const db = getDb();
+      const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!membership[0]) {
+        res.status(403).json({ error: 'Join this room to view its chat.' });
+        return;
+      }
+      const rows = await db
         .select()
         .from(roomMessages)
         .where(eq(roomMessages.roomId, roomId))
@@ -1950,7 +2005,14 @@ export function createApiApp() {
       return;
     }
     try {
-      await getDb().insert(roomMessages).values({
+      const db = getDb();
+      const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!membership[0]) {
+        res.status(403).json({ error: 'Join this room before sending messages.' });
+        return;
+      }
+      await db.insert(roomMessages).values({
         id: newId('rmsg'),
         roomId,
         senderId: me.uid,
