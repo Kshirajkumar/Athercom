@@ -63,8 +63,8 @@ import {
   type DbUserPublic,
 } from './services/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LiveSignInScreen } from './components/LiveAuthScreens';
-import { UsernameScreen } from './components/AuthScreens';
+const LiveSignInScreen = lazy(() => import('./components/LiveAuthScreens').then((m) => ({ default: m.LiveSignInScreen })));
+const UsernameScreen = lazy(() => import('./components/AuthScreens').then((m) => ({ default: m.UsernameScreen })));
 import { BottomNav, DesktopSidebar } from './components/BottomNav';
 const LiveConversation = lazy(() => import('./components/LiveConversation').then((m) => ({ default: m.LiveConversation })));
 const LiveGroupInfo = lazy(() => import('./components/LiveGroupInfo').then((m) => ({ default: m.LiveGroupInfo })));
