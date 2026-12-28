@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { ensureNeonSchema, getDb, getPool, isDatabaseConfigured } from '../src/db/index.ts';
 import {
   alerts,
@@ -2186,11 +2186,18 @@ export function createApiApp() {
   });
 
   // ---------- Multiplayer Games Routes ----------
-  app.get('/api/games', requireAuth, async (_req, res) => {
+  app.get('/api/games', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
     try {
-      const rows = await getDb()
+      const db = getDb();
+      const rows = await db
         .select()
         .from(games)
+        .where(or(
+          eq(games.creatorId, me.uid),
+          eq(games.opponentId, me.uid),
+          inArray(games.chatId, db.select({ chatId: chatMembers.chatId }).from(chatMembers).where(eq(chatMembers.uid, me.uid)))
+        ))
         .orderBy(desc(games.updatedAt))
         .limit(25);
       res.json({ games: rows });
@@ -2212,8 +2219,17 @@ export function createApiApp() {
       return;
     }
     try {
+      const db = getDb();
+      if (chatId) {
+        const membership = await db.select({ uid: chatMembers.uid }).from(chatMembers)
+          .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.uid, me.uid))).limit(1);
+        if (membership.length === 0) {
+          res.status(403).json({ error: 'You are not a member of this conversation.' });
+          return;
+        }
+      }
       const id = newId('game');
-      await getDb().insert(games).values({
+      await db.insert(games).values({
         id,
         type,
         chatId: chatId ?? null,
@@ -2242,7 +2258,15 @@ export function createApiApp() {
         res.status(400).json({ error: 'Game cannot be joined.' });
         return;
       }
-      await db
+      if (game.chatId) {
+        const membership = await db.select({ uid: chatMembers.uid }).from(chatMembers)
+          .where(and(eq(chatMembers.chatId, game.chatId), eq(chatMembers.uid, me.uid))).limit(1);
+        if (membership.length === 0) {
+          res.status(403).json({ error: 'You are not a member of this conversation.' });
+          return;
+        }
+      }
+      const joined = await db
         .update(games)
         .set({
           opponentId: me.uid,
@@ -2251,7 +2275,12 @@ export function createApiApp() {
           turnUid: me.uid,
           updatedAt: new Date(),
         })
-        .where(eq(games.id, gameId));
+        .where(and(eq(games.id, gameId), eq(games.status, 'waiting')))
+        .returning({ id: games.id });
+      if (joined.length === 0) {
+        res.status(409).json({ error: 'This match has already been joined.' });
+        return;
+      }
       broadcastTopicUpdate('games', [game.creatorId, me.uid]);
       res.json({ ok: true });
     } catch (err) {
@@ -2292,7 +2321,7 @@ export function createApiApp() {
         res.status(400).json({ error: 'Invalid player reference.' });
         return;
       }
-      await db
+      const moved = await db
         .update(games)
         .set({
           boardState: boardState.slice(0, 400),
@@ -2301,7 +2330,12 @@ export function createApiApp() {
           winnerUid: winnerUid ?? null,
           updatedAt: new Date(),
         })
-        .where(eq(games.id, gameId));
+        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active')))
+        .returning({ id: games.id });
+      if (moved.length === 0) {
+        res.status(409).json({ error: 'The game changed before your move was saved. Refresh and try again.' });
+        return;
+      }
       broadcastTopicUpdate('games', Array.from(validPlayers));
       res.json({ ok: true });
     } catch (err) {
