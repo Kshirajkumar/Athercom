@@ -54,12 +54,9 @@ export const THEME_PRESETS: ThemeColorPreset[] = [
 ];
 
 export const GAME_TILES: GameTile[] = [
-  { id: 'tictactoe', letter: 'T', name: 'Tic-tac-toe', tagline: 'Quick 3×3 round' },
-  { id: 'chess', letter: 'C', name: 'Chess', tagline: 'Your turn with Ravi' },
-  { id: 'checkers', letter: 'C', name: 'Checkers', tagline: 'Fast diagonal match' },
-  { id: 'connect4', letter: 'C', name: 'Connect Four', tagline: 'Line up four discs' },
-  { id: 'trivia', letter: 'T', name: 'Trivia', tagline: 'Campus quiz challenge' },
-  { id: 'wordrush', letter: 'W', name: 'Word rush', tagline: 'Unscramble before time' },
+  { id: 'truthdare', letter: 'T', name: 'Truth or Dare', tagline: 'A social classic for friends and groups' },
+  { id: 'ludo', letter: 'L', name: 'Ludo', tagline: 'Race all four tokens home' },
+  { id: 'snakes', letter: 'S', name: 'Snakes & Ladders', tagline: 'Climb up and avoid the snakes' },
 ];
 
 export const STATUS_OPTIONS = ['Studying', 'Online', 'Away', 'Exam mode', 'In class'];
