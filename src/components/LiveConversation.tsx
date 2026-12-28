@@ -135,7 +135,7 @@ function cardLabel(card?: HighCardValue): string {
   return `${rank}${card.suit}`;
 }
 
-function InlineHighCardGame({ gameId, me, soundEnabled }: {
+function InlineHighCardGame({ gameId, game, me, soundEnabled }: {
   gameId: string;
   game: DbGameSession | null;
   me: DbUserPublic;
