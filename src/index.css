@@ -790,3 +790,34 @@ mark.search-highlight {
     will-change: auto;
   }
 }
+
+
+/* Branded, single-pass startup surface */
+.boot-surface {
+  background: color-mix(in srgb, var(--glass-bg-strong) 94%, transparent);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight), 0 28px 72px -30px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(28px) saturate(1.55);
+  -webkit-backdrop-filter: blur(28px) saturate(1.55);
+}
+.boot-logo-wrap {
+  background: var(--accent-soft);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 12px 34px -18px var(--mood-glow), inset 0 1px 0 rgba(255,255,255,.28);
+  animation: bootLogoBreathe 2.2s ease-in-out infinite;
+}
+@keyframes bootLogoBreathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.035); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .boot-logo-wrap { animation: none; }
+}
+
+@keyframes cardReveal {
+  0% { opacity: 0; transform: perspective(420px) rotateY(-82deg) translateY(5px) scale(.92); }
+  72% { opacity: 1; transform: perspective(420px) rotateY(8deg) translateY(0) scale(1.025); }
+  100% { opacity: 1; transform: perspective(420px) rotateY(0) scale(1); }
+}
+.card-reveal { animation: cardReveal 360ms cubic-bezier(.2,.75,.25,1) both; transform-origin: center; }
+@media (prefers-reduced-motion: reduce) { .card-reveal { animation: none; } }

@@ -80,7 +80,7 @@ export interface Contact {
   blocked?: boolean;
 }
 
-export type GameId = 'tictactoe' | 'chess' | 'checkers' | 'connect4' | 'trivia' | 'wordrush';
+export type GameId = 'tictactoe' | 'chess' | 'checkers' | 'connect4' | 'trivia' | 'wordrush' | 'highcard';
 
 export interface GameTile {
   id: GameId;
