@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Bell,
   FileText,
   Gamepad2,
   Info,
@@ -75,6 +76,14 @@ interface LiveConversationProps {
 
 type ComposerPanel = 'none' | 'actions' | 'emoji' | 'game' | 'voice';
 
+interface PendingTextMessage {
+  id: string;
+  text: string;
+  createdAt: number;
+  status: 'sending' | 'failed' | 'sent';
+  error?: string;
+}
+
 function loadReactions(chatId: string): ReactionMap {
   try {
     const raw = localStorage.getItem(`cc_reactions_${chatId}`);
@@ -113,6 +122,11 @@ export function LiveConversation({
   const [draft, setDraft] = useState('');
   const [replyTarget, setReplyTarget] = useState<{ sender: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
+  const [pendingMessages, setPendingMessages] = useState<PendingTextMessage[]>([]);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  );
+  const seenMessageIdsRef = useRef<Set<string> | null>(null);
   const [error, setError] = useState('');
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
 
@@ -139,15 +153,47 @@ export function LiveConversation({
 
   useEffect(() => {
     setReactions(loadReactions(chat.id));
+    setPendingMessages([]);
     setReplyTarget(null);
     setContextMsg(null);
-    const unsubMsgs = subscribeToMessages(chat.id, setMessages);
+    seenMessageIdsRef.current = null;
+    const unsubMsgs = subscribeToMessages(chat.id, (nextMessages) => {
+      const previousIds = seenMessageIdsRef.current;
+      const nextIds = new Set(nextMessages.map((message) => message.id));
+      if (previousIds && document.visibilityState !== 'visible' && notificationPermission === 'granted') {
+        nextMessages
+          .filter((message) => !previousIds.has(message.id) && message.senderId !== me.uid && !message.deleted)
+          .slice(-3)
+          .forEach((message) => {
+            try {
+              const notification = new Notification(message.senderName || chat.name, {
+                body: message.kind === 'text' || message.kind === 'e2ee'
+                  ? message.text.slice(0, 120)
+                  : message.kind === 'image' ? 'Sent a photo'
+                  : message.kind === 'voice' ? 'Sent a voice note'
+                  : message.kind === 'game' ? 'Sent a game invitation'
+                  : 'Sent an attachment',
+                icon: '/pwa-192x192.png',
+                tag: `athercom-${chat.id}-${message.id}`,
+              });
+              notification.onclick = () => {
+                window.focus();
+                notification.close();
+              };
+            } catch {
+              // Browser notification APIs can fail when permission changes.
+            }
+          });
+      }
+      seenMessageIdsRef.current = nextIds;
+      setMessages(nextMessages);
+    });
     const unsubMembers = subscribeToChatMembers(chat.id, setMembers);
     return () => {
       unsubMsgs();
       unsubMembers();
     };
-  }, [chat.id]);
+  }, [chat.id, chat.name, me.uid, notificationPermission]);
 
   useEffect(() => {
     if (activePanel === 'none' && !contextMsg) return;
@@ -206,7 +252,7 @@ export function LiveConversation({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chat.id, messages.length]);
+  }, [chat.id, messages.length, pendingMessages.length]);
 
   const handleLoadAttachment = async (msg: DbMessage) => {
     if (!msg.attachmentId || attachments[msg.attachmentId]) return;
@@ -236,30 +282,64 @@ export function LiveConversation({
       ? decryptedMap[msg.id] || 'Decrypting...'
       : msg.text;
 
-  const handleSend = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = draft.trim();
-    if (!trimmed || sending) return;
-    setSending(true);
-    setError('');
-    const outgoingText = replyTarget
-      ? `↩ ${replyTarget.sender}: "${replyTarget.text.slice(0, 60)}"\n${trimmed}`
-      : trimmed;
+  const deliverPendingText = async (pending: PendingTextMessage) => {
+    setPendingMessages((items) =>
+      items.map((item) => item.id === pending.id ? { ...item, status: 'sending', error: undefined } : item)
+    );
     try {
       await sendChatMessageDb({
         chat,
         sender: me,
-        text: outgoingText,
+        text: pending.text,
         peerPublicKeyJwk: chat.type === 'direct' ? peerPublicKeyJwk : null,
       });
-      setDraft('');
-      setReplyTarget(null);
-      setActivePanel('none');
+      setPendingMessages((items) =>
+        items.map((item) => item.id === pending.id ? { ...item, status: 'sent' } : item)
+      );
       playUiSound('send', soundEnabled);
+      window.setTimeout(() => {
+        setPendingMessages((items) => items.filter((item) => item.id !== pending.id));
+      }, 4000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send message.');
-    } finally {
-      setSending(false);
+      setPendingMessages((items) =>
+        items.map((item) => item.id === pending.id
+          ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Connection failed' }
+          : item)
+      );
+    }
+  };
+
+  const handleSend = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    const outgoingText = replyTarget
+      ? `↩ ${replyTarget.sender}: "${replyTarget.text.slice(0, 60)}"\n${trimmed}`
+      : trimmed;
+    const pending: PendingTextMessage = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      text: outgoingText,
+      createdAt: Date.now(),
+      status: 'sending',
+    };
+    setPendingMessages((items) => [...items, pending]);
+    setDraft('');
+    setReplyTarget(null);
+    setActivePanel('none');
+    setError('');
+    void deliverPendingText(pending);
+  };
+
+  const enableNotifications = async () => {
+    if (typeof Notification === 'undefined') {
+      setNotificationPermission('unsupported');
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      setNotificationPermission(permission);
+    } catch {
+      setNotificationPermission('denied');
     }
   };
 
@@ -404,6 +484,20 @@ export function LiveConversation({
               <Lock
                 className={`h-4 w-4 ${isEncryptedDirect ? 'text-[var(--accent-text)]' : ''}`}
                 strokeWidth={1.9}
+                aria-hidden="true"
+              />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={enableNotifications}
+              aria-label={notificationPermission === 'granted' ? 'Notifications enabled' : 'Enable message notifications'}
+              className="!rounded-full"
+              disabled={notificationPermission === 'granted' || notificationPermission === 'unsupported'}
+            >
+              <Bell
+                className={`h-4 w-4 ${notificationPermission === 'granted' ? 'text-[var(--accent-text)]' : ''}`}
+                strokeWidth={1.85}
                 aria-hidden="true"
               />
             </Button>
@@ -726,6 +820,29 @@ export function LiveConversation({
             );
           })
         )}
+        {pendingMessages.map((pending) => (
+          <div key={pending.id} className="animate-msg flex max-w-[84%] flex-col items-end self-end sm:max-w-[68%]">
+            <div className="msg-bubble-outgoing safe-text rounded-[18px] rounded-ee-[6px] px-3.5 py-2.5 text-[14.5px] leading-[1.45] opacity-90">
+              <span className="whitespace-pre-wrap break-words">{pending.text}</span>
+            </div>
+            <div className="mt-1 flex items-center gap-2 px-1 text-[11.5px] text-[var(--label-secondary)]">
+              {pending.status === 'sending' && <><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-text)]" /> Sending…</>}
+              {pending.status === 'sent' && 'Sent'}
+              {pending.status === 'failed' && (
+                <>
+                  <span className="text-[var(--danger)]" title={pending.error}>Not sent · {pending.error || 'Connection issue'}</span>
+                  <button
+                    type="button"
+                    onClick={() => void deliverPendingText(pending)}
+                    className="font-semibold text-[var(--accent-text)] underline underline-offset-2"
+                  >
+                    Retry
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
         <div ref={endRef} />
       </div>
 
