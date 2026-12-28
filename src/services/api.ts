@@ -190,6 +190,9 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const resp = await fetch(path, {
     ...init,
+    // Authenticated API payloads are user-specific. Keep them out of the
+    // browser HTTP cache; the service worker also uses NetworkOnly for /api.
+    cache: 'no-store',
     credentials: 'include',
     headers,
   });
