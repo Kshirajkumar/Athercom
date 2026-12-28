@@ -48,10 +48,10 @@ export function configureNeonClient(next: {
   neonAuthUrl?: string | null;
   neonDataApiUrl?: string | null;
 }): void {
-    .replace(/\/+$/, ''),
+  const nextAuth = (next.neonAuthUrl || endpoints.neonAuthUrl || '').trim().replace(/\/+$/, '');
   const nextDataApi = (next.neonDataApiUrl || endpoints.neonDataApiUrl || '')
     .trim()
-    .replace(/\/+$/, ''),
+    .replace(/\/+$/, '');
   endpoints.neonAuthUrl = nextAuth;
   endpoints.neonDataApiUrl = nextDataApi;
 }
