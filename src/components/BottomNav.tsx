@@ -42,7 +42,7 @@ export function BottomNav({ activeTab, onSelectTab }: BottomNavProps) {
 
   return (
     <>
-      <div className="fixed bottom-[max(82px,calc(env(safe-area-inset-bottom)+78px))] end-4 z-30 lg:hidden">
+      <div className="fixed top-[max(12px,env(safe-area-inset-top))] end-3 z-40 lg:hidden">
         <PWAInstallButton compact />
       </div>
       <nav
