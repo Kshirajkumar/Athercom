@@ -868,7 +868,9 @@ function CampusChatApp() {
 
   const handleStartGameInvite = async (chat: DbChat, gameType: 'tictactoe' | 'connect4' | 'highcard') => {
     const initialBoard =
-      gameType === 'tictactoe'
+      gameType === 'highcard'
+        ? JSON.stringify({ round: 1, draws: {}, scores: {} })
+        : gameType === 'tictactoe'
         ? '-,-,-,-,-,-,-,-,-'
         : Array.from({ length: 6 }, () => '-------').join('|');
     const gameId = await createMultiplayerGameDb(gameType, initialBoard, chat.id);
