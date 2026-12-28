@@ -186,7 +186,7 @@ const VALID_USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/;
 const VALID_THEME_COLORS = new Set(['indigo', 'violet', 'teal', 'rose', 'ocean']);
 const VALID_THEMES = new Set(['system', 'light', 'dark']);
 const VALID_ROOM_KINDS = new Set(['lounge', 'watch', 'live']);
-const VALID_GAME_TYPES = new Set(['tictactoe', 'connect4', 'chess']);
+const VALID_GAME_TYPES = new Set(['tictactoe', 'connect4', 'chess', 'highcard']);
 
 function toPublicUser(u: UserRow) {
   return {
@@ -2286,6 +2286,100 @@ export function createApiApp() {
     } catch (err) {
       console.error('Join game failed:', err);
       res.status(500).json({ error: 'Could not join game.' });
+    }
+  });
+
+  // Server-authoritative card draw for the in-chat High Card Duel.
+  app.post('/api/games/:gameId/draw-card', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const db = getDb();
+      const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
+      const game = rows[0];
+      if (!game || game.type !== 'highcard' || game.status !== 'active') {
+        res.status(404).json({ error: 'Card match is not active.' });
+        return;
+      }
+      if (!game.opponentId || (game.creatorId !== me.uid && game.opponentId !== me.uid)) {
+        res.status(403).json({ error: 'You are not a player in this match.' });
+        return;
+      }
+      if (game.turnUid !== me.uid) {
+        res.status(409).json({ error: 'It is not your turn yet.' });
+        return;
+      }
+
+      let board: {
+        round: number;
+        draws: Record<string, { rank: number; suit: string }>;
+        scores: Record<string, number>;
+        lastRound?: { round: number; cards: Record<string, { rank: number; suit: string }>; winnerUid: string | null };
+      };
+      try {
+        const parsed = JSON.parse(game.boardState);
+        board = {
+          round: Number.isInteger(parsed.round) && parsed.round > 0 ? parsed.round : 1,
+          draws: parsed.draws && typeof parsed.draws === 'object' ? parsed.draws : {},
+          scores: parsed.scores && typeof parsed.scores === 'object' ? parsed.scores : {},
+          lastRound: parsed.lastRound,
+        };
+      } catch {
+        board = { round: 1, draws: {}, scores: {} };
+      }
+      if (board.draws[me.uid]) {
+        res.status(409).json({ error: 'You have already drawn this round.' });
+        return;
+      }
+
+      const suits = ['♠', '♥', '♦', '♣'];
+      const card = { rank: crypto.randomInt(2, 15), suit: suits[crypto.randomInt(0, suits.length)] };
+      const draws = { ...board.draws, [me.uid]: card };
+      const scores = { ...board.scores };
+      const otherUid = me.uid === game.creatorId ? game.opponentId : game.creatorId;
+      let nextTurnUid = otherUid;
+      let nextStatus: 'active' | 'finished' = 'active';
+      let winnerUid: string | null = null;
+      let nextBoard: typeof board = { ...board, draws, scores };
+
+      if (draws[game.creatorId] && draws[game.opponentId]) {
+        const creatorCard = draws[game.creatorId];
+        const opponentCard = draws[game.opponentId];
+        let roundWinner: string | null = null;
+        if (creatorCard.rank > opponentCard.rank) {
+          roundWinner = game.creatorId;
+          scores[game.creatorId] = (scores[game.creatorId] ?? 0) + 1;
+        } else if (opponentCard.rank > creatorCard.rank) {
+          roundWinner = game.opponentId;
+          scores[game.opponentId] = (scores[game.opponentId] ?? 0) + 1;
+        }
+        const creatorScore = scores[game.creatorId] ?? 0;
+        const opponentScore = scores[game.opponentId] ?? 0;
+        const reachedTarget = creatorScore >= 2 || opponentScore >= 2;
+        const reachedLimit = board.round >= 5;
+        if (reachedTarget || reachedLimit) {
+          nextStatus = 'finished';
+          winnerUid = creatorScore === opponentScore ? 'draw' : creatorScore > opponentScore ? game.creatorId : game.opponentId;
+          nextBoard = { ...board, round: board.round, draws, scores, lastRound: { round: board.round, cards: draws, winnerUid: roundWinner } };
+        } else {
+          nextBoard = { ...board, round: board.round + 1, draws: {}, scores, lastRound: { round: board.round, cards: draws, winnerUid: roundWinner } };
+          nextTurnUid = game.creatorId;
+        }
+      }
+
+      const saved = await db.update(games)
+        .set({ boardState: JSON.stringify(nextBoard).slice(0, 400), turnUid: nextTurnUid, status: nextStatus, winnerUid, updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active')))
+        .returning({ id: games.id });
+      if (saved.length === 0) {
+        res.status(409).json({ error: 'The match changed before your card was saved. Refresh and try again.' });
+        return;
+      }
+      broadcastTopicUpdate('games', [game.creatorId, game.opponentId]);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('High Card draw failed:', err);
+      res.status(500).json({ error: 'Could not draw a card. Please try again.' });
     }
   });
 
