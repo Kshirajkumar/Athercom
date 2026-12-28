@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Bell,
   FileText,
@@ -14,6 +14,7 @@ import {
   Search,
   Send,
   Smile,
+  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -57,6 +58,7 @@ import {
   SecurityVerificationPopup,
 } from './ChatPopupCards';
 import { Alert, Avatar, Button, EmptyState, PageHeader } from './ui';
+const TruthOrDareGame = lazy(() => import('./TruthOrDareGame').then((module) => ({ default: module.TruthOrDareGame })));
 
 const CUSTOM_EMOJIS = ['🙂', '🔥', '🎉', '👏', '❤️', '✨', '🚀', '📚', '🎮', '☕', '😂', '👍'];
 
@@ -131,6 +133,7 @@ export function LiveConversation({
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
 
   const [activePanel, setActivePanel] = useState<ComposerPanel>('none');
+  const [truthOrDareOpen, setTruthOrDareOpen] = useState(false);
   const [contextMsg, setContextMsg] = useState<DbMessage | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -460,6 +463,20 @@ export function LiveConversation({
     : chat.type === 'group'
     ? `${chat.memberIds.length} members`
     : 'Direct conversation';
+
+  if (truthOrDareOpen) {
+    return (
+      <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-[var(--label-secondary)]">Opening Truth or Dare…</div>}>
+        <TruthOrDareGame
+          chat={chat}
+          me={me}
+          members={members}
+          peerPublicKeyJwk={peerPublicKeyJwk}
+          onClose={() => setTruthOrDareOpen(false)}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="content-canvas relative flex h-full flex-col">
@@ -967,6 +984,16 @@ export function LiveConversation({
                 Connect Four
               </Button>
             </div>
+            <Button
+              fullWidth
+              variant="secondary"
+              onClick={() => {
+                setActivePanel('none');
+                setTruthOrDareOpen(true);
+              }}
+            >
+              <Sparkles className="me-2 h-4 w-4" /> Truth or Dare · Play together
+            </Button>
           </div>
         )}
 

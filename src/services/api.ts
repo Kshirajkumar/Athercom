@@ -960,6 +960,73 @@ export async function submitGameMoveDb(
   notifyTopic('games');
 }
 
+// ---------- Private, chat-scoped Truth or Dare ----------
+export interface TruthDareSession {
+  id: string;
+  chatId: string;
+  hostUid: string;
+  status: 'active' | 'finished';
+  playerOrder: string[];
+  currentIndex: number;
+  currentUid: string;
+  askerUid: string;
+  phase: 'choose' | 'prompt' | 'answer';
+  currentKind: 'truth' | 'dare' | null;
+  roundNumber: number;
+}
+export interface TruthDareTurn {
+  id: string;
+  roundNumber: number;
+  selectedUid: string;
+  askerUid: string;
+  kind: 'truth' | 'dare';
+  prompt: string;
+  answer: string;
+  private: boolean;
+  completedAt: string;
+}
+export interface TruthDareState {
+  session: TruthDareSession | null;
+  history: TruthDareTurn[];
+  currentPrompt: string | null;
+  currentAnswer: string | null;
+}
+export function subscribeToTruthDare(chatId: string, onData: (state: TruthDareState) => void): Unsubscribe {
+  return createTopicPoller(
+    'truth_dare',
+    () => apiRequest<TruthDareState>(`/api/truth-or-dare/chat/${encodeURIComponent(chatId)}`),
+    onData,
+    2200
+  );
+}
+export async function startTruthDare(chatId: string, playerIds: string[], order: 'clockwise' | 'random'): Promise<string> {
+  const result = await apiRequest<{ id: string }>('/api/truth-or-dare/start', {
+    method: 'POST', body: JSON.stringify({ chatId, playerIds, order }),
+  });
+  notifyTopic('truth_dare');
+  return result.id;
+}
+export async function chooseTruthDare(sessionId: string, kind: 'truth' | 'dare'): Promise<void> {
+  await apiRequest(`/api/truth-or-dare/${encodeURIComponent(sessionId)}/choice`, { method: 'POST', body: JSON.stringify({ kind }) });
+  notifyTopic('truth_dare');
+}
+export async function submitTruthDarePrompt(sessionId: string, prompt: string): Promise<void> {
+  await apiRequest(`/api/truth-or-dare/${encodeURIComponent(sessionId)}/prompt`, { method: 'POST', body: JSON.stringify({ prompt }) });
+  notifyTopic('truth_dare');
+}
+export async function submitTruthDareAnswer(sessionId: string, answer: string): Promise<void> {
+  await apiRequest(`/api/truth-or-dare/${encodeURIComponent(sessionId)}/answer`, { method: 'POST', body: JSON.stringify({ answer }) });
+  notifyTopic('truth_dare');
+}
+export async function skipTruthDareTurn(sessionId: string): Promise<void> {
+  await apiRequest(`/api/truth-or-dare/${encodeURIComponent(sessionId)}/skip`, { method: 'POST' });
+  notifyTopic('truth_dare');
+}
+export async function endTruthDare(sessionId: string): Promise<void> {
+  await apiRequest(`/api/truth-or-dare/${encodeURIComponent(sessionId)}/end`, { method: 'POST' });
+  notifyTopic('truth_dare');
+}
+
 // ---------- Starter Seed ----------
 export async function seedStarterRoomsAndEvents(): Promise<void> {
   await apiRequest('/api/starter-seed', { method: 'POST' });
