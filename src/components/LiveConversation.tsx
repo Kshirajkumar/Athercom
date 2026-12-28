@@ -272,6 +272,7 @@ export function LiveConversation({
     typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
   );
   const seenMessageIdsRef = useRef<Set<string> | null>(null);
+  const sendLockRef = useRef(false);
   const [error, setError] = useState('');
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
 
@@ -335,6 +336,26 @@ export function LiveConversation({
       }
       seenMessageIdsRef.current = nextIds;
       setMessages(nextMessages);
+      // Remove optimistic bubbles as soon as their persisted counterpart arrives.
+      // Otherwise the poller briefly renders both the local pending row and the
+      // database row for the same outgoing message.
+      setPendingMessages((pendingItems) =>
+        pendingItems.filter((pending) => {
+          const persisted = nextMessages.some((message) => {
+            if (message.senderId !== me.uid || message.deleted) return false;
+            const samePayload =
+              message.kind === 'e2ee' ||
+              message.text === pending.text;
+            if (!samePayload) return false;
+            if (typeof message.createdAt !== 'number' || !Number.isFinite(message.createdAt)) {
+              return message.text === pending.text;
+            }
+            return message.createdAt >= pending.createdAt - 5000 &&
+              message.createdAt <= pending.createdAt + 120000;
+          });
+          return !persisted;
+        })
+      );
       setMessagesLoading(false);
     });
     const unsubMembers = subscribeToChatMembers(chat.id, setMembers);
@@ -455,13 +476,17 @@ export function LiveConversation({
           ? { ...item, status: 'failed', error: err instanceof Error ? err.message : 'Connection failed' }
           : item)
       );
+    } finally {
+      sendLockRef.current = false;
     }
   };
 
   const handleSend = (e: FormEvent) => {
     e.preventDefault();
+    if (sendLockRef.current) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
+    sendLockRef.current = true;
     const outgoingText = replyTarget
       ? `↩ ${replyTarget.sender}: "${replyTarget.text.slice(0, 60)}"\n${trimmed}`
       : trimmed;

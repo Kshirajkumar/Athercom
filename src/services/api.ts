@@ -849,6 +849,11 @@ export function subscribeToRoomMessages(
   );
 }
 
+export async function joinRoomDb(roomId: string): Promise<void> {
+  await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
+  notifyTopic('rooms');
+}
+
 export async function sendRoomMessageDb(roomId: string, text: string): Promise<void> {
   await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
     method: 'POST',
@@ -953,14 +958,11 @@ export async function drawHighCardDb(gameId: string): Promise<void> {
 
 export async function submitGameMoveDb(
   gameId: string,
-  boardState: string,
-  nextTurnUid: string,
-  status: 'active' | 'finished',
-  winnerUid?: string
+  action: { index: number } | { column: number }
 ): Promise<void> {
   await apiRequest(`/api/games/${encodeURIComponent(gameId)}/move`, {
     method: 'POST',
-    body: JSON.stringify({ boardState, nextTurnUid, status, winnerUid }),
+    body: JSON.stringify({ action }),
   });
   notifyTopic('games');
 }

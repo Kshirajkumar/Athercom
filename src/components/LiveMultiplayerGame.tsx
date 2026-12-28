@@ -63,21 +63,7 @@ export function LiveMultiplayerGame({
       if (!isMyTurn || board[idx] || result.winner || busy) return;
       setBusy(true);
       try {
-        const mark: 'X' | 'O' = isCreator ? 'X' : 'O';
-        const next = [...board];
-        next[idx] = mark;
-        const outcome = checkTttWinner(next);
-        const nextTurn = isCreator ? game.opponentId || game.creatorId : game.creatorId;
-        const nextStatus = outcome.winner ? 'finished' : 'active';
-        const winnerUid =
-          outcome.winner === 'X'
-            ? game.creatorId
-            : outcome.winner === 'O'
-            ? game.opponentId
-            : outcome.winner === 'draw'
-            ? 'draw'
-            : undefined;
-        await submitGameMoveDb(game.id, next.map((c) => c || '-').join(','), nextTurn, nextStatus, winnerUid);
+        await submitGameMoveDb(game.id, { index: idx });
         playUiSound('tap', soundEnabled);
       } finally {
         setBusy(false);
@@ -152,19 +138,7 @@ export function LiveMultiplayerGame({
     if (!res) return;
     setBusy(true);
     try {
-      const outcome = checkC4Winner(res.board);
-      const encoded = res.board.map((r) => r.map((c) => c || '-').join('')).join('|');
-      const nextTurn = isCreator ? game.opponentId || game.creatorId : game.creatorId;
-      const nextStatus = outcome ? 'finished' : 'active';
-      const winnerUid =
-        outcome === 'R'
-          ? game.creatorId
-          : outcome === 'Y'
-          ? game.opponentId
-          : outcome === 'draw'
-          ? 'draw'
-          : undefined;
-      await submitGameMoveDb(game.id, encoded, nextTurn, nextStatus, winnerUid);
+      await submitGameMoveDb(game.id, { column: col });
       playUiSound('tap', soundEnabled);
     } finally {
       setBusy(false);

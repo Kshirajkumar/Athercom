@@ -174,6 +174,18 @@ export const rooms = pgTable('rooms', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const roomMembers = pgTable(
+  'room_members',
+  {
+    roomId: text('room_id').notNull().references(() => rooms.id, { onDelete: 'cascade' }),
+    uid: text('uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    displayName: text('display_name').notNull(),
+    role: text('role').notNull().default('member'), // 'host' | 'member'
+    joinedAt: timestamp('joined_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.roomId, t.uid] }), index('room_members_uid_idx').on(t.uid)]
+);
+
 export const roomMessages = pgTable(
   'room_messages',
   {

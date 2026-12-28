@@ -12,6 +12,14 @@ const SESSION_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 function getSessionSecret(): string {
   const configured = (process.env.SESSION_SECRET || process.env.AUTH_SECRET || '').trim();
   if (configured.length >= 16) return configured;
+
+  // A process-local fallback is acceptable for local development only. In
+  // serverless production it would differ between instances/restarts and make
+  // valid sessions randomly fail verification.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SESSION_SECRET (or AUTH_SECRET) must be configured in production.');
+  }
+
   if (!global._campusSessionSecret) {
     global._campusSessionSecret = crypto.randomBytes(32).toString('hex');
   }
@@ -81,13 +89,21 @@ export function verifySessionToken(token: string): SessionPayload | null {
   }
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.exp !== 'number') {
+    if (
+      !parsed ||
+      typeof parsed.uid !== 'string' ||
+      parsed.uid.trim().length === 0 ||
+      parsed.uid.length > 128 ||
+      !Number.isSafeInteger(parsed.tv) ||
+      parsed.tv < 0 ||
+      !Number.isSafeInteger(parsed.exp)
+    ) {
       return null;
     }
-    if (parsed.exp < Math.floor(Date.now() / 1000)) {
+    if (parsed.exp <= Math.floor(Date.now() / 1000)) {
       return null;
     }
-    return parsed;
+    return { ...parsed, uid: parsed.uid.trim() };
   } catch {
     return null;
   }
@@ -101,7 +117,12 @@ export function parseCookieHeader(header: string | undefined): Record<string, st
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      // Ignore malformed cookie values instead of failing the whole request.
+    }
   }
   return out;
 }
@@ -162,22 +183,23 @@ export function verifySameOriginMutation(req: Request, res: Response, next: Next
     next();
     return;
   }
-  const requestedWith = req.headers['x-requested-with'];
-  if (requestedWith === 'CampusChat') {
-    next();
-    return;
-  }
+  // A caller-controlled X-Requested-With header is not an origin check.
+  // Cookie-authenticated mutations must carry a same-origin Origin header.
   const origin = req.headers.origin;
-  const host = (req.headers['x-forwarded-host'] as string | undefined) || req.headers.host;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const hostHeader = Array.isArray(forwardedHost)
+    ? forwardedHost[0]
+    : forwardedHost || req.headers.host;
+  const host = typeof hostHeader === 'string' ? hostHeader.split(',')[0].trim() : '';
   if (origin && host) {
     try {
       const originHost = new URL(origin).host;
-      if (originHost === host.split(',')[0].trim()) {
+      if (originHost.toLowerCase() === host.toLowerCase()) {
         next();
         return;
       }
     } catch {
-      // Fall through to reject
+      // Fall through to reject malformed origins.
     }
   }
   res.status(403).json({ error: 'Forbidden: Invalid request origin.' });
@@ -278,7 +300,9 @@ export async function verifyNeonAuthJwt(token: string): Promise<VerifiedNeonAuth
       typeof payload.name === 'string' && payload.name.trim().length > 0
         ? payload.name.trim().slice(0, 60)
         : rawEmail.split('@')[0] || 'Student';
-    const emailVerified = Boolean(payload.email_verified ?? payload.emailVerified ?? true);
+    const emailVerified =
+      payload.email_verified === true || payload.email_verified === 'true' ||
+      payload.emailVerified === true || payload.emailVerified === 'true';
 
     return {
       uid,

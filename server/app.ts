@@ -12,6 +12,7 @@ import {
   events,
   games,
   messages,
+  roomMembers,
   roomMessages,
   rooms,
   userPrivate,
@@ -545,91 +546,12 @@ export function createApiApp() {
   });
 
   // Email + password signup
-  app.post('/api/auth/signup', async (req, res) => {
-    if (!isDatabaseConfigured()) {
-      res.status(503).json({
-        error:
-          'Database is not configured yet. Add DATABASE_URL from your Neon project to server environment variables.',
-      });
-      return;
-    }
-    try {
-      await ensureNeonSchema();
-      const body = req.body as { email?: string; password?: string; name?: string; publicKeyJwk?: string };
-      const email = (body.email ?? '').trim().toLowerCase();
-      const password = body.password ?? '';
-      const displayName = (body.name ?? '').trim().slice(0, 60);
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        res.status(400).json({ error: 'Enter a valid email address.' });
-        return;
-      }
-      if (password.length < 6 || password.length > 128) {
-        res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
-        return;
-      }
-      if (displayName.length < 2) {
-        res.status(400).json({ error: 'Display name must be at least 2 characters.' });
-        return;
-      }
-
-      const db = getDb();
-      const existing = await db.select({ uid: users.uid }).from(users).where(eq(users.email, email)).limit(1);
-      if (existing.length > 0) {
-        res.status(409).json({
-          error: 'An account already exists with this email address. Switch to Log in instead.',
-        });
-        return;
-      }
-
-      const uid = newId('usr');
-      const fallbackHandle = await generateUniqueUsername(db, displayName || email.split('@')[0], uid);
-      const passwordHash = await hashPassword(password);
-      const glyph = displayName.charAt(0).toUpperCase() || 'C';
-
-      const [createdUser] = await db.transaction(async (tx) => {
-        const [u] = await tx
-          .insert(users)
-          .values({
-            uid,
-            email,
-            passwordHash,
-            name: displayName,
-            username: fallbackHandle,
-            usernameLower: fallbackHandle.toLowerCase(),
-            avatarGlyph: glyph,
-            publicKeyJwk: typeof body.publicKeyJwk === 'string' ? body.publicKeyJwk : null,
-            online: true,
-            emailVerified: true,
-          })
-          .returning();
-        await tx.insert(userPrivate).values({
-          uid,
-          phone: '',
-          usernameChosen: false,
-        });
-        return [u];
-      });
-
-      const token = signSessionToken(createdUser.uid, createdUser.tokenVersion);
-      setSessionCookie(res, req, token);
-      res.status(201).json({
-        token,
-        user: toPublicUser(createdUser),
-        settings: toSettings(undefined),
-        phone: '',
-        needsUsernameSetup: true,
-      });
-    } catch (error) {
-      const code = getPgErrorCode(error);
-      if (code === '23505') {
-        res.status(409).json({
-          error: 'An account already exists with this email address. Switch to Log in instead.',
-        });
-        return;
-      }
-      console.error('Signup failed:', error);
-      res.status(500).json({ error: 'Could not create account. Please try again.' });
-    }
+  // Legacy password signup is intentionally disabled. New accounts must be
+  // created through Neon Auth so email verification cannot be bypassed.
+  app.post('/api/auth/signup', (_req, res) => {
+    res.status(410).json({
+      error: 'Password signup has been retired. Create your account through the verified Neon Auth flow.',
+    });
   });
 
   // Email + password login
@@ -1449,6 +1371,10 @@ export function createApiApp() {
         res.status(403).json({ error: 'Forbidden.' });
         return;
       }
+      if (!['owner', 'admin'].includes(myMem[0].role)) {
+        res.status(403).json({ error: 'Only group owners and admins can add members.' });
+        return;
+      }
       const chatRows = await db.select({ type: chats.type }).from(chats).where(eq(chats.id, chatId)).limit(1);
       if (chatRows.length === 0 || chatRows[0].type !== 'group') {
         res.status(400).json({ error: 'Members can only be added to group chats.' });
@@ -1949,17 +1875,25 @@ export function createApiApp() {
     }
     try {
       const id = newId('room');
-      await getDb().insert(rooms).values({
-        id,
-        title: cleanTitle,
-        subtitle: kind === 'watch' ? `Hosted by ${me.name}` : '1 person inside',
-        kind,
-        hostId: me.uid,
-        hostName: me.name.slice(0, 60),
-        peopleCount: 1,
-        isPlaying: kind === 'watch',
-        positionSec: 0,
-        videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
+      await getDb().transaction(async (tx) => {
+        await tx.insert(rooms).values({
+          id,
+          title: cleanTitle,
+          subtitle: kind === 'watch' ? `Hosted by ${me.name}` : '1 person inside',
+          kind,
+          hostId: me.uid,
+          hostName: me.name.slice(0, 60),
+          peopleCount: 1,
+          isPlaying: kind === 'watch',
+          positionSec: 0,
+          videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
+        });
+        await tx.insert(roomMembers).values({
+          roomId: id,
+          uid: me.uid,
+          displayName: me.name.slice(0, 60),
+          role: 'host',
+        });
       });
       broadcastTopicUpdate('rooms');
       res.status(201).json({ id });
@@ -1969,22 +1903,28 @@ export function createApiApp() {
     }
   });
 
-  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req, res) => {
+  app.patch('/api/rooms/:roomId/playback', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
     const roomId = String(req.params.roomId || '');
     const { isPlaying, positionSec } = req.body as { isPlaying?: boolean; positionSec?: number };
-    if (typeof isPlaying !== 'boolean') {
+    if (typeof isPlaying !== 'boolean' || (positionSec !== undefined && (!Number.isFinite(positionSec) || positionSec < 0))) {
       res.status(400).json({ error: 'Invalid playback payload.' });
       return;
     }
     try {
-      await getDb()
+      const updated = await getDb()
         .update(rooms)
         .set({
           isPlaying,
           positionSec: Math.max(0, Math.round(Number(positionSec ?? 0))),
           updatedAt: new Date(),
         })
-        .where(eq(rooms.id, roomId));
+        .where(and(eq(rooms.id, roomId), eq(rooms.hostId, me.uid)))
+        .returning({ id: rooms.id });
+      if (updated.length === 0) {
+        res.status(403).json({ error: 'Only the room host can control playback, or the room no longer exists.' });
+        return;
+      }
       broadcastTopicUpdate('rooms');
       res.json({ ok: true });
     } catch (err) {
@@ -1993,10 +1933,56 @@ export function createApiApp() {
     }
   });
 
-  app.get('/api/rooms/:roomId/messages', requireAuth, async (req, res) => {
+
+  app.post('/api/rooms/:roomId/join', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '').trim();
+    if (!roomId || roomId.length > 128) {
+      res.status(400).json({ error: 'Invalid room.' });
+      return;
+    }
+    try {
+      const db = getDb();
+      const room = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, roomId)).limit(1);
+      if (!room[0]) {
+        res.status(404).json({ error: 'Room not found.' });
+        return;
+      }
+      let joined = false;
+      await db.transaction(async (tx) => {
+        const inserted = await tx.insert(roomMembers).values({
+          roomId,
+          uid: me.uid,
+          displayName: me.name.slice(0, 60),
+          role: 'member',
+        }).onConflictDoNothing().returning({ uid: roomMembers.uid });
+        joined = inserted.length > 0;
+        if (joined) {
+          await tx.update(rooms)
+            .set({ peopleCount: sql`${rooms.peopleCount} + 1`, updatedAt: new Date() })
+            .where(eq(rooms.id, roomId));
+        }
+      });
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true, joined });
+    } catch (err) {
+      console.error('Join room failed:', err);
+      res.status(500).json({ error: 'Could not join room.' });
+    }
+  });
+
+  app.get('/api/rooms/:roomId/messages', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
     const roomId = String(req.params.roomId || '');
     try {
-      const rows = await getDb()
+      const db = getDb();
+      const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!membership[0]) {
+        res.status(403).json({ error: 'Join this room to view its chat.' });
+        return;
+      }
+      const rows = await db
         .select()
         .from(roomMessages)
         .where(eq(roomMessages.roomId, roomId))
@@ -2019,7 +2005,14 @@ export function createApiApp() {
       return;
     }
     try {
-      await getDb().insert(roomMessages).values({
+      const db = getDb();
+      const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!membership[0]) {
+        res.status(403).json({ error: 'Join this room before sending messages.' });
+        return;
+      }
+      await db.insert(roomMessages).values({
         id: newId('rmsg'),
         roomId,
         senderId: me.uid,
@@ -2241,7 +2234,11 @@ export function createApiApp() {
         // deck, score, or pre-drawn cards as authoritative state.
         boardState: type === 'highcard'
           ? JSON.stringify({ round: 1, draws: {}, scores: {} })
-          : initialBoard.slice(0, 400),
+          : type === 'tictactoe'
+            ? '---------'
+            : type === 'connect4'
+              ? Array(6).fill('-------').join('|')
+              : initialBoard.slice(0, 400),
       });
       broadcastTopicUpdate('games');
       res.status(201).json({ id });
@@ -2390,51 +2387,117 @@ export function createApiApp() {
   app.post('/api/games/:gameId/move', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
     const gameId = String(req.params.gameId || '');
-    const { boardState, nextTurnUid, status, winnerUid } = req.body as {
-      boardState?: string;
-      nextTurnUid?: string;
-      status?: string;
-      winnerUid?: string;
-    };
-    if (
-      typeof boardState !== 'string' ||
-      typeof nextTurnUid !== 'string' ||
-      (status !== 'active' && status !== 'finished')
-    ) {
-      res.status(400).json({ error: 'Invalid move payload.' });
+    const body = req.body as { action?: { index?: number; column?: number } };
+    const action = body?.action;
+    if (!action || (action.index === undefined && action.column === undefined)) {
+      res.status(400).json({ error: 'A valid move action is required.' });
       return;
     }
     try {
       const db = getDb();
       const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
       const game = rows[0];
-      if (!game || game.status !== 'active' || game.turnUid !== me.uid) {
-        res.status(403).json({ error: 'Not your turn.' });
+      if (!game || game.status !== 'active') {
+        res.status(404).json({ error: 'This game is not active.' });
         return;
       }
-      const validPlayers = new Set(
-        [game.creatorId, game.opponentId].filter((v): v is string => typeof v === 'string' && v.length > 0)
-      );
-      if (!validPlayers.has(nextTurnUid) || (winnerUid && !validPlayers.has(winnerUid))) {
-        res.status(400).json({ error: 'Invalid player reference.' });
+      if (!game.opponentId || (game.creatorId !== me.uid && game.opponentId !== me.uid)) {
+        res.status(403).json({ error: 'You are not a player in this match.' });
         return;
       }
-      const moved = await db
-        .update(games)
-        .set({
-          boardState: boardState.slice(0, 400),
-          turnUid: nextTurnUid,
-          status,
-          winnerUid: winnerUid ?? null,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active')))
+      if (game.turnUid !== me.uid) {
+        res.status(409).json({ error: 'It is not your turn.' });
+        return;
+      }
+      if (game.type !== 'tictactoe' && game.type !== 'connect4') {
+        res.status(400).json({ error: 'This game does not support this move endpoint.' });
+        return;
+      }
+
+      let nextBoard = '';
+      let winner: 'creator' | 'opponent' | 'draw' | null = null;
+      let valid = false;
+      if (game.type === 'tictactoe') {
+        if (!Number.isInteger(action.index) || action.index! < 0 || action.index! > 8 || action.column !== undefined) {
+          res.status(400).json({ error: 'Choose a valid board square.' });
+          return;
+        }
+        const cells = game.boardState.split(',').slice(0, 9);
+        if (cells.length !== 9 || cells.some((cell) => !['-', 'X', 'O'].includes(cell))) {
+          res.status(409).json({ error: 'The saved board is invalid. This match cannot continue.' });
+          return;
+        }
+        const expectedCreator = cells.filter((cell) => cell === 'X').length;
+        const expectedOpponent = cells.filter((cell) => cell === 'O').length;
+        if (expectedCreator < expectedOpponent || expectedCreator > expectedOpponent + 1) {
+          res.status(409).json({ error: 'The saved board is inconsistent. This match cannot continue.' });
+          return;
+        }
+        const mark = me.uid === game.creatorId ? 'X' : 'O';
+        if ((mark === 'X' && expectedCreator !== expectedOpponent) || (mark === 'O' && expectedCreator !== expectedOpponent + 1) || cells[action.index!] !== '-') {
+          res.status(409).json({ error: 'That move is not legal for the current board.' });
+          return;
+        }
+        cells[action.index!] = mark;
+        const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+        const line = lines.find(([a,b,c]) => cells[a] !== '-' && cells[a] === cells[b] && cells[b] === cells[c]);
+        if (line) winner = cells[line[0]] === 'X' ? 'creator' : 'opponent';
+        else if (cells.every((cell) => cell !== '-')) winner = 'draw';
+        nextBoard = cells.join(',');
+        valid = true;
+      } else {
+        if (!Number.isInteger(action.column) || action.column! < 0 || action.column! > 6 || action.index !== undefined) {
+          res.status(400).json({ error: 'Choose a valid column.' });
+          return;
+        }
+        const rows = game.boardState.split('|');
+        if (rows.length !== 6 || rows.some((row) => row.length !== 7 || /[^RY-]/.test(row))) {
+          res.status(409).json({ error: 'The saved board is invalid. This match cannot continue.' });
+          return;
+        }
+        const grid = rows.map((row) => row.split(''));
+        const mark = me.uid === game.creatorId ? 'R' : 'Y';
+        let targetRow = -1;
+        for (let r = 5; r >= 0; r--) {
+          if (grid[r][action.column!] === '-') { targetRow = r; break; }
+        }
+        if (targetRow < 0) {
+          res.status(409).json({ error: 'That column is full.' });
+          return;
+        }
+        grid[targetRow][action.column!] = mark;
+        const directions = [[0,1],[1,0],[1,1],[1,-1]];
+        const hasFour = directions.some(([dr,dc]) => {
+          let count = 1;
+          for (const sign of [-1,1]) {
+            let r = targetRow + dr * sign, c = action.column! + dc * sign;
+            while (r >= 0 && r < 6 && c >= 0 && c < 7 && grid[r][c] === mark) {
+              count++; r += dr * sign; c += dc * sign;
+            }
+          }
+          return count >= 4;
+        });
+        if (hasFour) winner = mark === 'R' ? 'creator' : 'opponent';
+        else if (grid.every((row) => row.every((cell) => cell !== '-'))) winner = 'draw';
+        nextBoard = grid.map((row) => row.join('')).join('|');
+        valid = true;
+      }
+      if (!valid) {
+        res.status(400).json({ error: 'Move rejected.' });
+        return;
+      }
+      const finished = winner !== null;
+      const winnerUid = winner === 'creator' ? game.creatorId : winner === 'opponent' ? game.opponentId : winner === 'draw' ? 'draw' : null;
+      const nextTurnUid = finished ? me.uid : (me.uid === game.creatorId ? game.opponentId : game.creatorId);
+      const moved = await db.update(games)
+        .set({ boardState: nextBoard, turnUid: nextTurnUid, status: finished ? 'finished' : 'active', winnerUid, updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active'), eq(games.boardState, game.boardState)))
         .returning({ id: games.id });
       if (moved.length === 0) {
         res.status(409).json({ error: 'The game changed before your move was saved. Refresh and try again.' });
         return;
       }
-      broadcastTopicUpdate('games', Array.from(validPlayers));
+      broadcastTopicUpdate('games', [game.creatorId, game.opponentId]);
       res.json({ ok: true });
     } catch (err) {
       console.error('Submit game move failed:', err);
