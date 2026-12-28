@@ -3,6 +3,7 @@ import { Dices, Gamepad2, RotateCcw, Settings2, Sparkles, X } from 'lucide-react
 import type { GameId } from '../types';
 import { createLudoState, ludoApplyMove, ludoApplyRoll, ludoLegalTokens, ludoTrackCell } from '../utils/ludo';
 import { Button, PageHeader } from './ui';
+import { playUiSound } from '../utils/feedback';
 
 interface GamesScreenProps { activeGame: GameId | null; onSelectGame: (game: GameId | null) => void }
 const colors = ['#e45b65','#3286d8','#28a477','#d69a32'];
