@@ -234,6 +234,42 @@ export const alerts = pgTable(
   (t) => [index('alerts_recipient_created_idx').on(t.recipientUid, t.createdAt)]
 );
 
+export const truthDareSessions = pgTable(
+  'truth_dare_sessions',
+  {
+    id: text('id').primaryKey(),
+    chatId: text('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+    hostUid: text('host_uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('active'),
+    playerOrder: jsonb('player_order').$type<string[]>().notNull(),
+    currentIndex: integer('current_index').notNull().default(0),
+    currentUid: text('current_uid').notNull(),
+    askerUid: text('asker_uid').notNull(),
+    phase: text('phase').notNull().default('choose'),
+    currentKind: text('current_kind'),
+    roundNumber: integer('round_number').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('truth_dare_sessions_chat_status_idx').on(t.chatId, t.status, t.updatedAt)]
+);
+
+export const truthDareTurns = pgTable(
+  'truth_dare_turns',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').notNull().references(() => truthDareSessions.id, { onDelete: 'cascade' }),
+    roundNumber: integer('round_number').notNull(),
+    selectedUid: text('selected_uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    askerUid: text('asker_uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    prompt: text('prompt').notNull(),
+    answer: text('answer').notNull().default(''),
+    completedAt: timestamp('completed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('truth_dare_turns_session_round_idx').on(t.sessionId, t.roundNumber)]
+);
+
 export const games = pgTable('games', {
   id: text('id').primaryKey(),
   type: text('type').notNull(), // 'tictactoe' | 'connect4' | 'chess'
