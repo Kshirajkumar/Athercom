@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   joinMultiplayerGameDb,
+  resumeMultiplayerGameDb,
+  rematchMultiplayerGameDb,
   submitGameMoveDb,
   type DbGameSession,
   type DbUserPublic,
@@ -29,6 +31,7 @@ export function LiveMultiplayerGame({
   onBack,
 }: LiveMultiplayerGameProps) {
   const [busy, setBusy] = useState(false);
+  const [lifecycleMessage, setLifecycleMessage] = useState('');
 
   const isCreator = game.creatorId === me.uid;
   const isOpponent = game.opponentId === me.uid;
@@ -49,6 +52,29 @@ export function LiveMultiplayerGame({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleResume = async () => {
+    setBusy(true);
+    setLifecycleMessage('');
+    try {
+      await resumeMultiplayerGameDb(game.id);
+      playUiSound('tap', soundEnabled);
+    } catch (error) {
+      setLifecycleMessage(error instanceof Error ? error.message : 'Could not resume this match.');
+    } finally { setBusy(false); }
+  };
+
+  const handleRematch = async () => {
+    setBusy(true);
+    setLifecycleMessage('');
+    try {
+      await rematchMultiplayerGameDb(game.id);
+      playUiSound('pop', soundEnabled);
+      onBack();
+    } catch (error) {
+      setLifecycleMessage(error instanceof Error ? error.message : 'Could not create a rematch.');
+    } finally { setBusy(false); }
   };
 
   if (game.type === 'tictactoe') {
@@ -93,6 +119,9 @@ export function LiveMultiplayerGame({
         />
 
         <div className="flex flex-1 flex-col items-center justify-center gap-5 p-6">
+          {game.status === 'paused' && isPlayer && <Button variant="primary" loading={busy} onClick={handleResume}>Resume match</Button>}
+          {game.status === 'finished' && isPlayer && <Button variant="primary" loading={busy} onClick={handleRematch}>Rematch</Button>}
+          {lifecycleMessage && <p role="status" className="text-[12px] text-[var(--danger)]">{lifecycleMessage}</p>}
           {game.status === 'waiting' && !isCreator && (
             <Button variant="primary" loading={busy} onClick={handleJoin}>
               Join as O
@@ -168,6 +197,9 @@ export function LiveMultiplayerGame({
       />
 
       <div className="flex flex-1 flex-col items-center justify-center gap-5 p-6">
+        {game.status === 'paused' && isPlayer && <Button variant="primary" loading={busy} onClick={handleResume}>Resume match</Button>}
+        {game.status === 'finished' && isPlayer && <Button variant="primary" loading={busy} onClick={handleRematch}>Rematch</Button>}
+        {lifecycleMessage && <p role="status" className="text-[12px] text-[var(--danger)]">{lifecycleMessage}</p>}
         {game.status === 'waiting' && !isCreator && (
           <Button variant="primary" loading={busy} onClick={handleJoin}>
             Join match
