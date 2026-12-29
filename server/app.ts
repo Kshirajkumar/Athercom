@@ -1859,7 +1859,11 @@ export function createApiApp() {
   // ---------- Rooms Routes ----------
   app.get('/api/rooms', requireAuth, async (_req, res) => {
     try {
-      const rows = await getDb().select().from(rooms).orderBy(desc(rooms.createdAt)).limit(30);
+      const db = getDb();
+      const now = new Date();
+      await db.update(rooms).set({ status: 'expired', deletedAt: now, updatedAt: now })
+        .where(and(eq(rooms.status, 'active'), isNull(rooms.deletedAt), lt(rooms.lastActivityAt, new Date(now.getTime() - 86400000))));
+      const rows = await db.select().from(rooms).where(isNull(rooms.deletedAt)).orderBy(desc(rooms.createdAt)).limit(30);
       res.json({ rooms: rows });
     } catch (err) {
       console.error('Rooms fetch failed:', err);
@@ -1886,6 +1890,11 @@ export function createApiApp() {
           hostId: me.uid,
           hostName: me.name.slice(0, 60),
           peopleCount: 1,
+          status: 'active',
+          visibility: 'public',
+          maxMembers: 20,
+          lastActivityAt: new Date(),
+          expiresAt: new Date(Date.now() + 86400000),
           isPlaying: kind === 'watch',
           positionSec: 0,
           videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
@@ -1945,13 +1954,15 @@ export function createApiApp() {
     }
     try {
       const db = getDb();
-      const room = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, roomId)).limit(1);
-      if (!room[0]) {
-        res.status(404).json({ error: 'Room not found.' });
+      const room = await db.select().from(rooms).where(and(eq(rooms.id, roomId), isNull(rooms.deletedAt))).limit(1);
+      if (!room[0] || room[0].status !== 'active' || (room[0].expiresAt && room[0].expiresAt <= new Date())) {
+        res.status(410).json({ error: 'This room has expired or is no longer available.' });
         return;
       }
       let joined = false;
       await db.transaction(async (tx) => {
+        const lockSql = 'SELECT id FROM rooms WHERE id = ' + "'" + roomId.replace(/'/g, "''") + "'" + " AND status = 'active' AND deleted_at IS NULL FOR UPDATE";
+        await tx.execute(sql.raw(lockSql));
         const inserted = await tx.insert(roomMembers).values({
           roomId,
           uid: me.uid,
@@ -1960,17 +1971,78 @@ export function createApiApp() {
         }).onConflictDoNothing().returning({ uid: roomMembers.uid });
         joined = inserted.length > 0;
         if (joined) {
+          const membersNow = await tx.select({ uid: roomMembers.uid }).from(roomMembers).where(eq(roomMembers.roomId, roomId));
+          const memberCount = membersNow.length;
+          if (memberCount > room[0].maxMembers) throw new Error('ROOM_FULL');
           await tx.update(rooms)
-            .set({ peopleCount: sql`${rooms.peopleCount} + 1`, updatedAt: new Date() })
+            .set({ peopleCount: memberCount, lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 86400000), updatedAt: new Date() })
             .where(eq(rooms.id, roomId));
         }
       });
       broadcastTopicUpdate('rooms');
       res.json({ ok: true, joined });
     } catch (err) {
+      if (err instanceof Error && err.message === 'ROOM_FULL') { res.status(409).json({ error: 'This room has reached its player limit.' }); return; }
       console.error('Join room failed:', err);
-      res.status(500).json({ error: 'Could not join room.' });
+      res.status(500).json({ error: 'Could not join room.';
     }
+  });
+
+  app.post('/api/rooms/:roomId/heartbeat', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    try {
+      const db = getDb();
+      const member = await db.update(roomMembers).set({ lastSeenAt: new Date() })
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid)))
+        .returning({ uid: roomMembers.uid });
+      if (!member[0]) { res.status(403).json({ error: 'You are not a member of this room.' }); return; }
+      await db.update(rooms).set({ lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 86400000), updatedAt: new Date() })
+        .where(and(eq(rooms.id, roomId), isNull(rooms.deletedAt), eq(rooms.status, 'active')));
+      res.json({ ok: true });
+    } catch (err) { console.error('Room heartbeat failed:', err); res.status(500).json({ error: 'Could not refresh room presence.' }); }
+  });
+
+  app.post('/api/rooms/:roomId/leave', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    try {
+      const db = getDb();
+      await db.transaction(async (tx) => {
+        const room = (await tx.select().from(rooms).where(eq(rooms.id, roomId)).limit(1))[0];
+        if (!room) return;
+        await tx.delete(roomMembers).where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid)));
+        const remaining = await tx.select().from(roomMembers).where(eq(roomMembers.roomId, roomId)).orderBy(asc(roomMembers.joinedAt));
+        if (remaining.length === 0) {
+          await tx.update(rooms).set({ status: 'expired', deletedAt: new Date(), peopleCount: 0, updatedAt: new Date() }).where(eq(rooms.id, roomId));
+        } else {
+          const nextHost = remaining.find((m) => m.role === 'host') ?? remaining[0];
+          if (room.hostId === me.uid) {
+            await tx.update(rooms).set({ hostId: nextHost.uid, hostName: nextHost.displayName, peopleCount: remaining.length, lastActivityAt: new Date(), updatedAt: new Date() }).where(eq(rooms.id, roomId));
+            await tx.update(roomMembers).set({ role: 'member' }).where(eq(roomMembers.roomId, roomId));
+            await tx.update(roomMembers).set({ role: 'host' }).where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, nextHost.uid)));
+          } else {
+            await tx.update(rooms).set({ peopleCount: remaining.length, lastActivityAt: new Date(), updatedAt: new Date() }).where(eq(rooms.id, roomId));
+          }
+        }
+      });
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true });
+    } catch (err) { console.error('Leave room failed:', err); res.status(500).json({ error: 'Could not leave room.' }); }
+  });
+
+  app.delete('/api/rooms/:roomId', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    try {
+      const rows = await getDb().update(rooms)
+        .set({ status: 'deleted', deletedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(rooms.id, roomId), eq(rooms.hostId, me.uid), isNull(rooms.deletedAt)))
+        .returning({ id: rooms.id });
+      if (!rows[0]) { res.status(403).json({ error: 'Only the current room host can delete this room.' }); return; }
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true });
+    } catch (err) { console.error('Delete room failed:', err); res.status(500).json({ error: 'Could not delete room.' }); }
   });
 
   app.get('/api/rooms/:roomId/messages', requireAuth, async (req: AuthedRequest, res) => {
@@ -1978,8 +2050,11 @@ export function createApiApp() {
     const roomId = String(req.params.roomId || '');
     try {
       const db = getDb();
+      const activeRoom = await db.select({ id: rooms.id }).from(rooms)
+        .where(and(eq(rooms.id, roomId), eq(rooms.status, 'active'), isNull(rooms.deletedAt))).limit(1);
       const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
         .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!activeRoom[0]) { res.status(410).json({ error: 'This room is no longer available.' }); return; }
       if (!membership[0]) {
         res.status(403).json({ error: 'Join this room to view its chat.' });
         return;
@@ -2008,18 +2083,19 @@ export function createApiApp() {
     }
     try {
       const db = getDb();
+      const activeRoom = await db.select({ id: rooms.id }).from(rooms)
+        .where(and(eq(rooms.id, roomId), eq(rooms.status, 'active'), isNull(rooms.deletedAt))).limit(1);
       const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
         .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!activeRoom[0]) { res.status(410).json({ error: 'This room is no longer available.' }); return; }
       if (!membership[0]) {
         res.status(403).json({ error: 'Join this room before sending messages.' });
         return;
       }
-      await db.insert(roomMessages).values({
-        id: newId('rmsg'),
-        roomId,
-        senderId: me.uid,
-        senderName: me.name.slice(0, 60),
-        text: clean,
+      await db.transaction(async (tx) => {
+        await tx.insert(roomMessages).values({ id: newId('rmsg'), roomId, senderId: me.uid, senderName: me.name.slice(0, 60), text: clean });
+        await tx.update(roomMembers).set({ lastSeenAt: new Date() }).where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid)));
+        await tx.update(rooms).set({ lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 86400000), updatedAt: new Date() }).where(eq(rooms.id, roomId));
       });
       broadcastTopicUpdate(`room_messages:${roomId}`);
       res.status(201).json({ ok: true });
