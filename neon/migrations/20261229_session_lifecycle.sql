@@ -74,58 +74,16 @@ CREATE INDEX IF NOT EXISTS rooms_lifecycle_expiry_idx
 ALTER TABLE public.room_members
   ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
 
--- Safe, repeatable cleanup. It never deletes chats, messages, game results,
--- room messages, or attachment records. Those require explicit user action
--- or a separate ownership-aware retention policy.
-CREATE OR REPLACE FUNCTION public.athercom_cleanup_transient_sessions()
-RETURNS TABLE(expired_games integer, expired_rooms integer, expired_invites integer, expired_alerts integer)
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  g_count integer := 0;
-  r_count integer := 0;
-  i_count integer := 0;
-  a_count integer := 0;
-  affected integer := 0;
-BEGIN
-  UPDATE public.games
-  SET status = 'expired', expires_at = NULL, updated_at = now()
-  WHERE deleted_at IS NULL
-    AND status IN ('waiting','paused')
-    AND expires_at IS NOT NULL
-    AND expires_at <= now();
-  GET DIAGNOSTICS g_count = ROW_COUNT;
+ALTER TABLE public.truth_dare_sessions
+  ADD COLUMN IF NOT EXISTS last_activity_at timestamptz NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS expires_at timestamptz;
 
-  UPDATE public.games
-  SET status = 'expired', expires_at = NULL, updated_at = now()
-  WHERE deleted_at IS NULL
-    AND status = 'active'
-    AND last_activity_at <= now() - interval '7 days';
-  GET DIAGNOSTICS affected = ROW_COUNT;
-  g_count := g_count + affected;
+UPDATE public.truth_dare_sessions
+SET last_activity_at = COALESCE(updated_at, created_at, now()),
+    expires_at = CASE
+      WHEN status = 'active' THEN COALESCE(expires_at, updated_at + interval '24 hours')
+      ELSE expires_at
+    END;
 
-  UPDATE public.rooms
-  SET status = 'expired', deleted_at = now(), updated_at = now()
-  WHERE deleted_at IS NULL
-    AND status = 'active'
-    AND (
-      (expires_at IS NOT NULL AND expires_at <= now())
-      OR last_activity_at <= now() - interval '24 hours'
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM public.room_members rm
-      WHERE rm.room_id = rooms.id AND rm.last_seen_at > now() - interval '30 minutes'
-    );
-  GET DIAGNOSTICS r_count = ROW_COUNT;
-
-  UPDATE public.game_invitations
-  SET status = 'expired', responded_at = now()
-  WHERE status = 'pending' AND expires_at <= now();
-  GET DIAGNOSTICS i_count = ROW_COUNT;
-
-  DELETE FROM public.alerts WHERE expires_at <= now();
-  GET DIAGNOSTICS a_count = ROW_COUNT;
-
-  RETURN QUERY SELECT g_count, r_count, i_count, a_count;
-END;
-$$;
+CREATE INDEX IF NOT EXISTS truth_dare_sessions_expiry_idx
+  ON public.truth_dare_sessions(status, expires_at);
