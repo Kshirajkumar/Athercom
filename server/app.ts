@@ -2790,8 +2790,12 @@ export function createApiApp() {
         res.status(403).json({ error: 'You are not a member of this conversation.' });
         return;
       }
+      await getPool().query(
+        "UPDATE truth_dare_sessions SET status = 'expired', expires_at = NULL, updated_at = NOW() WHERE chat_id = $1 AND status = 'active' AND ((expires_at IS NOT NULL AND expires_at <= NOW()) OR last_activity_at <= NOW() - INTERVAL '24 hours')",
+        [chatId]
+      );
       const sessionResult = await getPool().query(
-        "SELECT id, chat_id AS \"chatId\", host_uid AS \"hostUid\", status, player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", phase, current_kind AS \"currentKind\", round_number AS \"roundNumber\", updated_at AS \"updatedAt\" FROM truth_dare_sessions WHERE chat_id = $1 AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
+        "SELECT id, chat_id AS \"chatId\", host_uid AS \"hostUid\", status, player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", phase, current_kind AS \"currentKind\", round_number AS \"roundNumber\", last_activity_at AS \"lastActivityAt\", expires_at AS \"expiresAt\", updated_at AS \"updatedAt\" FROM truth_dare_sessions WHERE chat_id = $1 AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
         [chatId]
       );
       const session = sessionResult.rows[0] ?? null;
@@ -2884,7 +2888,7 @@ export function createApiApp() {
       const currentUid = order[0];
       const askerUid = order[1 % order.length];
       await client.query(
-        "INSERT INTO truth_dare_sessions (id, chat_id, host_uid, status, player_order, current_index, current_uid, asker_uid, phase, round_number) VALUES ($1,$2,$3,'active',$4::jsonb,0,$5,$6,'choose',1)",
+        "INSERT INTO truth_dare_sessions (id, chat_id, host_uid, status, player_order, current_index, current_uid, asker_uid, phase, round_number, last_activity_at, expires_at) VALUES ($1,$2,$3,'active',$4::jsonb,0,$5,$6,'choose',1,NOW(),NOW() + INTERVAL '24 hours')",
         [id, chatId, me.uid, JSON.stringify(order), currentUid, askerUid]
       );
       await client.query(
@@ -2918,7 +2922,7 @@ export function createApiApp() {
     }
     try {
       const result = await getPool().query(
-        "UPDATE truth_dare_sessions SET current_kind = $3, phase = 'prompt', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'choose' AND current_uid = $2 RETURNING chat_id AS \"chatId\", player_order AS \"playerOrder\"",
+        "UPDATE truth_dare_sessions SET current_kind = $3, phase = 'prompt', last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'choose' AND current_uid = $2 AND (expires_at IS NULL OR expires_at > NOW()) RETURNING chat_id AS \"chatId\", player_order AS \"playerOrder\"",
         [sessionId, me.uid, kind]
       );
       if (!result.rowCount) {
@@ -2943,7 +2947,7 @@ export function createApiApp() {
     }
     try {
       const result = await getPool().query(
-        "WITH updated AS (UPDATE truth_dare_sessions SET phase = 'answer', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 RETURNING current_uid, asker_uid, current_kind, round_number, player_order) INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) SELECT $3, $1, round_number, current_uid, asker_uid, current_kind, $4, '' FROM updated RETURNING session_id",
+        "WITH updated AS (UPDATE truth_dare_sessions SET phase = 'answer', last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 AND (expires_at IS NULL OR expires_at > NOW()) RETURNING current_uid, asker_uid, current_kind, round_number, player_order) INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) SELECT $3, $1, round_number, current_uid, asker_uid, current_kind, $4, '' FROM updated RETURNING session_id",
         [sessionId, me.uid, newId('tdturn'), prompt]
       );
       if (!result.rowCount) {
@@ -2974,7 +2978,7 @@ export function createApiApp() {
     try {
       await client.query('BEGIN');
       const rows = await client.query(
-        "SELECT chat_id AS \"chatId\", player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", round_number AS \"roundNumber\" FROM truth_dare_sessions WHERE id = $1 AND status = 'active' AND phase = 'answer' FOR UPDATE",
+        "SELECT chat_id AS \"chatId\", player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", round_number AS \"roundNumber\" FROM truth_dare_sessions WHERE id = $1 AND status = 'active' AND phase = 'answer' AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE",
         [sessionId]
       );
       const s = rows.rows[0];
@@ -2997,7 +3001,7 @@ export function createApiApp() {
       const nextUid = order[nextIndex];
       const askerUid = order[(nextIndex + 1) % order.length];
       await client.query(
-        "UPDATE truth_dare_sessions SET current_index = $2, current_uid = $3, asker_uid = $4, phase = 'choose', current_kind = NULL, round_number = round_number + 1, updated_at = NOW() WHERE id = $1",
+        "UPDATE truth_dare_sessions SET current_index = $2, current_uid = $3, asker_uid = $4, phase = 'choose', current_kind = NULL, round_number = round_number + 1, last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1",
         [sessionId, nextIndex, nextUid, askerUid]
       );
       await client.query('COMMIT');
@@ -3017,7 +3021,7 @@ export function createApiApp() {
     const sessionId = String(req.params.sessionId || '').slice(0, 160);
     try {
       const rows = await getPool().query(
-        "UPDATE truth_dare_sessions SET current_index = (current_index + 1) % jsonb_array_length(player_order), current_uid = player_order ->> ((current_index + 1) % jsonb_array_length(player_order)), asker_uid = player_order ->> ((current_index + 2) % jsonb_array_length(player_order)), phase = 'choose', current_kind = NULL, round_number = round_number + 1, updated_at = NOW() WHERE id = $1 AND status = 'active' AND (current_uid = $2 OR host_uid = $2) RETURNING player_order AS \"playerOrder\"",
+        "UPDATE truth_dare_sessions SET current_index = (current_index + 1) % jsonb_array_length(player_order), current_uid = player_order ->> ((current_index + 1) % jsonb_array_length(player_order)), asker_uid = player_order ->> ((current_index + 2) % jsonb_array_length(player_order)), phase = 'choose', current_kind = NULL, round_number = round_number + 1, last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1 AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW()) AND (current_uid = $2 OR host_uid = $2) RETURNING player_order AS \"playerOrder\"",
         [sessionId, me.uid]
       );
       if (!rows.rowCount) {
@@ -3037,7 +3041,7 @@ export function createApiApp() {
     const sessionId = String(req.params.sessionId || '').slice(0, 160);
     try {
       const rows = await getPool().query(
-        "UPDATE truth_dare_sessions SET status = 'finished', updated_at = NOW() WHERE id = $1 AND host_uid = $2 AND status = 'active' RETURNING player_order AS \"playerOrder\"",
+        "UPDATE truth_dare_sessions SET status = 'finished', expires_at = NULL, last_activity_at = NOW(), updated_at = NOW() WHERE id = $1 AND host_uid = $2 AND status = 'active' RETURNING player_order AS \"playerOrder\"",
         [sessionId, me.uid]
       );
       if (!rows.rowCount) {
