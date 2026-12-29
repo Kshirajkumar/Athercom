@@ -116,6 +116,7 @@ import {
   type ParsedQrInvite,
 } from './utils/qrInvite';
 import { useAppViewport } from './hooks/useAppViewport';
+import { useAppBackNavigation } from './hooks/useAppBackNavigation';
 
 type FilterMode = 'all' | 'groups' | 'unread';
 
@@ -287,6 +288,32 @@ function CampusChatApp() {
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [activeGameId, setActiveGameId] = useState<GameId | null>(null);
   const [liveGameSessionId, setLiveGameSessionId] = useState<string | null>(null);
+
+  // Keep Android/Chrome system Back inside Athercom's own screen history.
+  useAppBackNavigation(
+    {
+      screen: activeScreen,
+      chatId: activeChatId,
+      roomId: activeRoomId,
+      gameId: activeGameId,
+      gameSessionId: liveGameSessionId,
+    },
+    (snapshot) => {
+      setActiveScreen(snapshot.screen);
+      setActiveChatId(snapshot.chatId);
+      setActiveRoomId(snapshot.roomId);
+      setActiveGameId(snapshot.gameId);
+      setLiveGameSessionId(snapshot.gameSessionId);
+    }
+  );
+
+  const handleAppBack = () => {
+    if (window.history.state?.__athercomNavigation) {
+      window.history.back();
+    } else {
+      setActiveScreen('chats');
+    }
+  };
   const [chatFilter, setChatFilter] = useState<FilterMode>('all');
   const [chatQuery, setChatQuery] = useState('');
   const [contactQuery, setContactQuery] = useState('');
@@ -339,7 +366,7 @@ function CampusChatApp() {
           ? `You were invited by @${parsed.ref}. Sign in or create an account to connect automatically.`
           : 'You opened a friend invite link. Sign in or create an account to save them and start messaging.'
       );
-      window.history.replaceState({}, document.title, window.location.pathname);
+      window.history.replaceState(window.history.state ?? {}, document.title, window.location.pathname);
     } else {
       try {
         const stored = localStorage.getItem(PENDING_INVITE_KEY);
@@ -753,7 +780,7 @@ function CampusChatApp() {
           initialUsername={me.username}
           uid={me.uid}
           isOnboarding={needsUsernameOnboarding}
-          onBack={() => setActiveScreen('chats')}
+          onBack={handleAppBack}
           onContinue={async (clean) => {
             const saved = await claimAndSetUsername(clean);
             setMe((prev) =>
@@ -1474,7 +1501,7 @@ function CampusChatApp() {
       header={
         <PageHeader
           title="Events"
-          onBack={() => setActiveScreen('chats')}
+          onBack={handleAppBack}
           backLabel="Back"
           hideBackOnDesktop
           actions={
@@ -1549,7 +1576,7 @@ function CampusChatApp() {
         <PageHeader
           title="Alerts"
           subtitle={unreadAlerts > 0 ? `${unreadAlerts} unread` : undefined}
-          onBack={() => setActiveScreen('chats')}
+          onBack={handleAppBack}
           backLabel="Back"
           hideBackOnDesktop
           actions={
@@ -1621,7 +1648,7 @@ function CampusChatApp() {
           peerPublicKeyJwk={activePeerKey}
           soundEnabled={settings.soundsAndMotion}
           readReceiptsEnabled={settings.readReceipts}
-          onBack={() => setActiveScreen('chats')}
+          onBack={handleAppBack}
           onOpenGroupInfo={() => setActiveScreen('group')}
           onOpenSearch={() => setActiveScreen('search')}
           onStartGameInvite={handleStartGameInvite}
@@ -1640,7 +1667,7 @@ function CampusChatApp() {
           me={me}
           savedContacts={contacts}
           directory={directory}
-          onBack={() => setActiveScreen('chat')}
+          onBack={handleAppBack}
           onLeftGroup={() => {
             setActiveChatId(null);
             setActiveScreen('chats');
@@ -1654,7 +1681,7 @@ function CampusChatApp() {
           chats={searchThreads}
           searchItems={[]}
           initialQuery=""
-          onBack={() => setActiveScreen('chats')}
+          onBack={handleAppBack}
           onOpenChat={(id) => {
             setActiveChatId(id);
             setActiveScreen('chat');
@@ -1668,7 +1695,7 @@ function CampusChatApp() {
           room={activeRoom}
           me={me}
           soundEnabled={settings.soundsAndMotion}
-          onBack={() => setActiveScreen('rooms')}
+          onBack={handleAppBack}
         />
       ) : (
         renderRoomsPanel()
@@ -1681,7 +1708,7 @@ function CampusChatApp() {
             game={liveGameSession}
             me={me}
             soundEnabled={settings.soundsAndMotion}
-            onBack={() => setLiveGameSessionId(null)}
+            onBack={handleAppBack}
           />
         );
       }
@@ -1713,7 +1740,7 @@ function CampusChatApp() {
           contacts={contactViews}
           mood={mood}
           onChangeMood={handleChangeMood}
-          onBack={() => setActiveScreen('chats')}
+          onBack={handleAppBack}
           onUpdateSettings={async (patch) => {
             setSettings((prev) => ({ ...prev, ...patch }));
             await updatePrivateSettingsDb(patch);
@@ -1843,7 +1870,7 @@ function CampusChatApp() {
               peerPublicKeyJwk={activePeerKey}
               soundEnabled={settings.soundsAndMotion}
               readReceiptsEnabled={settings.readReceipts}
-              onBack={() => setActiveScreen('chats')}
+              onBack={handleAppBack}
               onOpenGroupInfo={() => setActiveScreen('group')}
               onOpenSearch={() => setActiveScreen('search')}
               onStartGameInvite={handleStartGameInvite}
@@ -1887,7 +1914,7 @@ function CampusChatApp() {
               contacts={contactViews}
               mood={mood}
               onChangeMood={handleChangeMood}
-              onBack={() => setActiveScreen('chats')}
+              onBack={handleAppBack}
               onUpdateSettings={async (patch) => {
                 setSettings((prev) => ({ ...prev, ...patch }));
                 await updatePrivateSettingsDb(patch);
@@ -1923,7 +1950,7 @@ function CampusChatApp() {
               room={activeRoom}
               me={me}
               soundEnabled={settings.soundsAndMotion}
-              onBack={() => setActiveScreen('rooms')}
+              onBack={handleAppBack}
             />
           ) : (
             <Suspense fallback={<PageLoadingSkeleton screen={activeScreen} />}>{renderDetailContent(true)}</Suspense>
