@@ -2751,6 +2751,27 @@ export function createApiApp() {
     } catch (err) { console.error('Delete game failed:', err); res.status(500).json({ error: 'Could not remove this game.' }); }
   });
 
+  // Vercel Cron invokes this once daily. Chat conversations and messages
+  // are intentionally excluded from transient-session cleanup.
+  app.get('/api/maintenance/cleanup', async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret) { res.status(503).json({ error: 'Cleanup secret is not configured.' }); return; }
+    const supplied = req.header('authorization')?.replace(/^Bearer\\s+/i, '') ?? '';
+    const expectedBytes = Buffer.from(secret);
+    const suppliedBytes = Buffer.from(supplied);
+    if (expectedBytes.length !== suppliedBytes.length || !crypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    try {
+      const result = await getPool().query('SELECT * FROM public.athercom_cleanup_transient_sessions()');
+      res.json({ ok: true, cleanup: result.rows[0] ?? null });
+    } catch (err) {
+      console.error('Lifecycle cleanup failed:', err);
+      res.status(500).json({ error: 'Lifecycle cleanup failed.' });
+    }
+  });
+
   // ---------- Live Truth or Dare ----------
 
   async function isTruthDareChatMember(chatId: string, uid: string): Promise<boolean> {
