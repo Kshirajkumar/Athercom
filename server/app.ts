@@ -2756,7 +2756,8 @@ export function createApiApp() {
   app.get('/api/maintenance/cleanup', async (req, res) => {
     const secret = process.env.CRON_SECRET;
     if (!secret) { res.status(503).json({ error: 'Cleanup secret is not configured.' }); return; }
-    const supplied = req.header('authorization')?.replace(/^Bearer\\s+/i, '') ?? '';
+    const authHeader = req.header('authorization') ?? '';
+    const supplied = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
     const expectedBytes = Buffer.from(secret);
     const suppliedBytes = Buffer.from(supplied);
     if (expectedBytes.length !== suppliedBytes.length || !crypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
