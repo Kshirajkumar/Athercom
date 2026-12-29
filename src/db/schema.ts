@@ -7,6 +7,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable(
@@ -170,6 +171,12 @@ export const rooms = pgTable('rooms', {
   isPlaying: boolean('is_playing').notNull().default(false),
   positionSec: integer('position_sec').notNull().default(0),
   videoUrl: text('video_url'),
+  status: text('status').notNull().default('active'),
+  visibility: text('visibility').notNull().default('public'),
+  maxMembers: integer('max_members').notNull().default(20),
+  lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -182,6 +189,7 @@ export const roomMembers = pgTable(
     displayName: text('display_name').notNull(),
     role: text('role').notNull().default('member'), // 'host' | 'member'
     joinedAt: timestamp('joined_at', { withTimezone: true }).defaultNow().notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [primaryKey({ columns: [t.roomId, t.uid] }), index('room_members_uid_idx').on(t.uid)]
 );
@@ -241,9 +249,10 @@ export const alerts = pgTable(
     read: boolean('read').notNull().default(false),
     targetScreen: text('target_screen').notNull(),
     targetId: text('target_id'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index('alerts_recipient_created_idx').on(t.recipientUid, t.createdAt)]
+  (t) => [index('alerts_recipient_created_idx').on(t.recipientUid, t.createdAt), index('alerts_expiry_idx').on(t.expiresAt)]
 );
 
 export const truthDareSessions = pgTable(
@@ -294,6 +303,53 @@ export const games = pgTable('games', {
   turnUid: text('turn_uid'),
   boardState: text('board_state').notNull(),
   winnerUid: text('winner_uid'),
+  hostUid: text('host_uid'),
+  lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  version: integer('version').notNull().default(1),
+  moveSequence: integer('move_sequence').notNull().default(0),
+  clientRequestId: text('client_request_id'),
+  rematchOf: text('rematch_of'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
+export const gameActions = pgTable(
+  'game_actions',
+  {
+    id: text('id').primaryKey(),
+    gameId: text('game_id').notNull().references(() => games.id, { onDelete: 'cascade' }),
+    actorUid: text('actor_uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    idempotencyKey: text('idempotency_key').notNull(),
+    action: jsonb('action').$type<Record<string, number>>().notNull(),
+    resultingVersion: integer('resulting_version').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('game_actions_game_sequence_idx').on(t.gameId, t.resultingVersion),
+    uniqueIndex('game_actions_idempotency_unique').on(t.gameId, t.actorUid, t.idempotencyKey),
+  ]
+);
+
+export const gameInvitations = pgTable(
+  'game_invitations',
+  {
+    id: text('id').primaryKey(),
+    gameId: text('game_id').notNull().references(() => games.id, { onDelete: 'cascade' }),
+    chatId: text('chat_id').references(() => chats.id, { onDelete: 'cascade' }),
+    inviterUid: text('inviter_uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    inviteeUid: text('invitee_uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('pending'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).defaultNow().notNull(),
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('game_invitations_expiry_idx').on(t.status, t.expiresAt),
+    uniqueIndex('game_invitations_game_invitee_unique').on(t.gameId, t.inviteeUid),
+  ]
+);
