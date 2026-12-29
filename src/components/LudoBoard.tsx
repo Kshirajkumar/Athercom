@@ -1,4 +1,3 @@
-import type { CSSProperties } from 'react';
 import { ludoTrackCell } from '../utils/ludo';
 
 interface LudoBoardProps {
@@ -113,7 +112,7 @@ export function LudoBoard({ positions, currentPlayer, legalTokens, onMove, playe
         <circle cx="300" cy="300" r="13" fill="#fff" stroke="#d5dce5" strokeWidth="2"/>
         <path d="M 300 290 l2.8 7.2 7.7.6 -5.9 5 1.8 7.5 -6.4 -4.1 -6.4 4.1 1.8 -7.5 -5.9 -5 7.7-.6z" fill="#e6ad3d"/>
         {baseTokens.map(t => {
-          const p=PALETTE[t.player]; const [r,c]=p.spots[t.token]; const {x,y}=xy(r,c);
+          const p=PALETTE[t.player]; const [r,c]=p.spots[t.token];
           return renderToken(t.player,t.token,t.progress,r,c,`base-${t.player}-${t.token}`);
         })}
         {trackTokens.map(t => {
