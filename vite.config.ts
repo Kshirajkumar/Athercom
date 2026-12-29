@@ -99,6 +99,41 @@ export default defineConfig(() => {
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
+    build: {
+      // Vite 8 uses Rolldown code-splitting groups. Keep React's runtime
+      // together, isolate icon/vendor code, and cap shared application chunks
+      // so the initial entry does not absorb the entire dependency graph.
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'icon-vendor',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor',
+                test: /node_modules[\\/]/,
+                maxSize: 240 * 1024,
+                priority: 10,
+              },
+              {
+                name: 'shared-ui',
+                test: /[\\/]src[\\/](?:components[\\/]ui|components[\\/]BottomNav|data[\\/]seed)/,
+                maxSize: 180 * 1024,
+                priority: 5,
+              },
+            ],
+          },
+        },
+      },
+    },
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
