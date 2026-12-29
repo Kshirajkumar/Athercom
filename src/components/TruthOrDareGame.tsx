@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, Check, CircleHelp, Dices, EyeOff, Flag, LoaderCircle, RotateCw, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import {
   chooseTruthDare,
-  sendChatMessageDb,
   endTruthDare,
   skipTruthDareTurn,
   startTruthDare,
