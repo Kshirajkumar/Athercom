@@ -38,6 +38,7 @@ import {
   type VerifiedNeonAuthUser,
 } from './auth.ts';
 import {
+  deleteAttachmentFromObjectStorage,
   getAttachmentSignedReadUrl,
   isObjectStorageConfigured,
   uploadAttachmentToNeonStorage,
@@ -1568,6 +1569,8 @@ export function createApiApp() {
 
   app.post('/api/chats/:chatId/messages', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
+    let uploadedStorage: { bucket: string; key: string; sizeBytes: number } | null = null;
+    let attachmentPersisted = false;
     const chatId = String(req.params.chatId || '');
     const body = req.body as {
       kind?: string;
@@ -1608,7 +1611,7 @@ export function createApiApp() {
       let attachmentId: string | null = null;
       const preview = (body.preview || body.text || 'New message').slice(0, 160);
 
-      let uploadedStorage: { bucket: string; key: string; sizeBytes: number } | null = null;
+
       if (body.attachment?.dataUrl) {
         attachmentId = newId('att');
         if (isObjectStorageConfigured()) {
@@ -1696,6 +1699,7 @@ export function createApiApp() {
           );
         }
       });
+      attachmentPersisted = true;
 
       broadcastTopicUpdate(`messages:${chatId}`, chat.memberIds);
       broadcastTopicUpdate('chats', chat.memberIds);
@@ -1706,6 +1710,17 @@ export function createApiApp() {
 
       res.status(201).json({ id: msgId });
     } catch (err) {
+      // If the object upload succeeded but the message/attachment transaction
+      // failed, remove the unreferenced object immediately. The scheduled
+      // orphan sweep remains the fallback for cleanup failures.
+      const orphanedStorage = uploadedStorage as { bucket: string; key: string; sizeBytes: number } | null;
+      if (orphanedStorage && !attachmentPersisted) {
+        try {
+          await deleteAttachmentFromObjectStorage(orphanedStorage.bucket, orphanedStorage.key);
+        } catch (cleanupError) {
+          console.warn('Failed to roll back orphaned attachment upload:', cleanupError);
+        }
+      }
       console.error('Send message failed:', err);
       res.status(500).json({ error: 'Could not send message.' });
     }
@@ -2765,29 +2780,42 @@ export function createApiApp() {
       return;
     }
     try {
-      const result = await getPool().query('SELECT * FROM public.athercom_cleanup_transient_sessions()');
-      res.json({ ok: true, cleanup: result.rows[0] ?? null });
-    } catch (err) {
-      console.error('Lifecycle cleanup failed:', err);
-      res.status(500).json({ error: 'Lifecycle cleanup failed.' });
-    }
-  });
-
-  // Vercel Cron invokes this endpoint daily. The cleanup function affects
-  // transient sessions and expired alerts only; chats/messages remain permanent.
-  app.get('/api/maintenance/cleanup', async (req, res) => {
-    const secret = process.env.CRON_SECRET;
-    if (!secret) { res.status(503).json({ error: 'Cleanup secret is not configured.' }); return; }
-    const supplied = req.header('authorization')?.replace(/^Bearer\\s+/i, '') ?? '';
-    const expectedBytes = Buffer.from(secret);
-    const suppliedBytes = Buffer.from(supplied);
-    if (expectedBytes.length !== suppliedBytes.length || !crypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
-      res.status(401).json({ error: 'Unauthorized.' });
-      return;
-    }
-    try {
-      const result = await getPool().query('SELECT * FROM public.athercom_cleanup_transient_sessions()');
-      res.json({ ok: true, cleanup: result.rows[0] ?? null });
+      const pool = getPool();
+      const result = await pool.query('SELECT * FROM public.athercom_cleanup_transient_sessions()');
+      // An attachment row is eligible only when it is older than one hour and
+      // no message references it. Chat messages and their referenced files are
+      // never removed by this job.
+      const orphaned = await pool.query(
+        `SELECT a.id, a.storage_bucket, a.storage_key
+           FROM attachments a
+          WHERE a.created_at < NOW() - INTERVAL '1 hour'
+            AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.attachment_id = a.id)
+          ORDER BY a.created_at ASC
+          LIMIT 100`
+      );
+      const removedIds: string[] = [];
+      for (const row of orphaned.rows as Array<{ id: string; storage_bucket: string | null; storage_key: string | null }>) {
+        try {
+          if (row.storage_bucket && row.storage_key) {
+            await deleteAttachmentFromObjectStorage(row.storage_bucket, row.storage_key);
+          }
+          removedIds.push(row.id);
+        } catch (storageError) {
+          // Leave the database row for a later retry if object deletion fails.
+          console.warn('Orphan attachment storage cleanup deferred:', row.id, storageError);
+        }
+      }
+      let deletedAttachments = 0;
+      if (removedIds.length) {
+        const deleted = await pool.query(
+          `DELETE FROM attachments a
+            WHERE a.id = ANY($1::text[])
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.attachment_id = a.id)`,
+          [removedIds]
+        );
+        deletedAttachments = deleted.rowCount ?? 0;
+      }
+      res.json({ ok: true, cleanup: result.rows[0] ?? null, orphanAttachmentsDeleted: deletedAttachments });
     } catch (err) {
       console.error('Lifecycle cleanup failed:', err);
       res.status(500).json({ error: 'Lifecycle cleanup failed.' });

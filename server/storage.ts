@@ -1,4 +1,4 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 interface ObjectStorageConfig {
@@ -115,6 +115,15 @@ export async function uploadAttachmentToNeonStorage(opts: {
     key,
     sizeBytes: parsed.buffer.byteLength,
   };
+}
+
+export async function deleteAttachmentFromObjectStorage(bucket: string, key: string): Promise<void> {
+  const cfg = getObjectStorageConfig();
+  if (!cfg || !key || !key.startsWith('attachments/')) {
+    throw new Error('Attachment object storage is not configured or the key is invalid.');
+  }
+  const client = getS3Client(cfg);
+  await client.send(new DeleteObjectCommand({ Bucket: bucket || cfg.bucket, Key: key }));
 }
 
 export async function getAttachmentSignedReadUrl(
