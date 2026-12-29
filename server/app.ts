@@ -1984,7 +1984,7 @@ export function createApiApp() {
     } catch (err) {
       if (err instanceof Error && err.message === 'ROOM_FULL') { res.status(409).json({ error: 'This room has reached its player limit.' }); return; }
       console.error('Join room failed:', err);
-      res.status(500).json({ error: 'Could not join room.';
+      res.status(500).json({ error: 'Could not join room.' });
     }
   });
 
