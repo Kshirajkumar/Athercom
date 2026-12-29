@@ -80,7 +80,7 @@ export interface DbMessage {
   durationSec?: number;
   voiceEffect?: VoiceEffect;
   inviteGameId?: string;
-  inviteGameType?: GameId;
+  inviteGameType?: GameId | 'truth_dare';
   deleted: boolean;
   pinned: boolean;
   readBy: string[];
