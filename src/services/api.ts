@@ -1010,9 +1010,11 @@ export interface TruthDareSession {
   id: string;
   chatId: string;
   hostUid: string;
-  status: 'active' | 'finished';
+  status: 'active' | 'finished' | 'expired';
   playerOrder: string[];
   currentIndex: number;
+  lastActivityAt?: string;
+  expiresAt?: string | null;
   currentUid: string;
   askerUid: string;
   phase: 'choose' | 'prompt' | 'answer';
