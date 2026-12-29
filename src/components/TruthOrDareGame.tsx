@@ -16,12 +16,11 @@ import { Avatar, Button } from './ui';
 interface TruthOrDareGameProps {
   chat: DbChat;
   me: DbUserPublic;
-  peerPublicKeyJwk: string | null;
   members: DbChatMember[];
   onClose: () => void;
 }
 
-export function TruthOrDareGame({ chat, me, members, peerPublicKeyJwk, onClose }: TruthOrDareGameProps) {
+export function TruthOrDareGame({ chat, me, members, onClose }: TruthOrDareGameProps) {
   const [state, setState] = useState<TruthDareState>({ session: null, history: [], currentPrompt: null, currentAnswer: null });
   const [loaded, setLoaded] = useState(false);
   const [selectedPlayers, setSelectedPlayers] = useState<string[]>([]);
