@@ -1570,6 +1570,7 @@ export function createApiApp() {
   app.post('/api/chats/:chatId/messages', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
     let uploadedStorage: { bucket: string; key: string; sizeBytes: number } | null = null;
+    let attachmentPersisted = false;
     const chatId = String(req.params.chatId || '');
     const body = req.body as {
       kind?: string;
@@ -1698,6 +1699,7 @@ export function createApiApp() {
           );
         }
       });
+      attachmentPersisted = true;
 
       broadcastTopicUpdate(`messages:${chatId}`, chat.memberIds);
       broadcastTopicUpdate('chats', chat.memberIds);
@@ -1711,7 +1713,7 @@ export function createApiApp() {
       // If the object upload succeeded but the message/attachment transaction
       // failed, remove the unreferenced object immediately. The scheduled
       // orphan sweep remains the fallback for cleanup failures.
-      if (uploadedStorage) {
+      if (uploadedStorage && !attachmentPersisted) {
         try {
           await deleteAttachmentFromObjectStorage(uploadedStorage.bucket, uploadedStorage.key);
         } catch (cleanupError) {
