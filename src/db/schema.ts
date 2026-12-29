@@ -269,10 +269,12 @@ export const truthDareSessions = pgTable(
     phase: text('phase').notNull().default('choose'),
     currentKind: text('current_kind'),
     roundNumber: integer('round_number').notNull().default(1),
+    lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index('truth_dare_sessions_chat_status_idx').on(t.chatId, t.status, t.updatedAt)]
+  (t) => [index('truth_dare_sessions_chat_status_idx').on(t.chatId, t.status, t.updatedAt), index('truth_dare_sessions_expiry_idx').on(t.status, t.expiresAt)]
 );
 
 export const truthDareTurns = pgTable(
