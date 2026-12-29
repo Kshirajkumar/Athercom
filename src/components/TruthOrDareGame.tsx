@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, Check, CircleHelp, Dices, EyeOff, Flag, LoaderCircle, RotateCw, ShieldCheck, Sparkles, Users } from 'lucide-react';
 import {
   chooseTruthDare,
-  sendChatMessageDb,
   endTruthDare,
   skipTruthDareTurn,
   startTruthDare,
@@ -17,12 +16,11 @@ import { Avatar, Button } from './ui';
 interface TruthOrDareGameProps {
   chat: DbChat;
   me: DbUserPublic;
-  peerPublicKeyJwk: string | null;
   members: DbChatMember[];
   onClose: () => void;
 }
 
-export function TruthOrDareGame({ chat, me, members, peerPublicKeyJwk, onClose }: TruthOrDareGameProps) {
+export function TruthOrDareGame({ chat, me, members, onClose }: TruthOrDareGameProps) {
   const [state, setState] = useState<TruthDareState>({ session: null, history: [], currentPrompt: null, currentAnswer: null });
   const [loaded, setLoaded] = useState(false);
   const [selectedPlayers, setSelectedPlayers] = useState<string[]>([]);
@@ -140,7 +138,7 @@ export function TruthOrDareGame({ chat, me, members, peerPublicKeyJwk, onClose }
                 <button type="button" onClick={() => setOrder('clockwise')} className={`rounded-xl border p-3 text-left ${order === 'clockwise' ? 'border-[var(--accent-text)] bg-[var(--accent-soft)]' : 'border-[var(--separator)]'}`}><RotateCw className="mb-1 h-4 w-4 text-[var(--accent-text)]" /><span className="block text-xs font-semibold text-[var(--label)]">Clockwise</span><span className="text-[10px] text-[var(--label-secondary)]">Follow seat order</span></button>
                 <button type="button" onClick={() => setOrder('random')} className={`rounded-xl border p-3 text-left ${order === 'random' ? 'border-[var(--accent-text)] bg-[var(--accent-soft)]' : 'border-[var(--separator)]'}`}><Dices className="mb-1 h-4 w-4 text-[var(--accent-text)]" /><span className="block text-xs font-semibold text-[var(--label)]">Shuffle seats</span><span className="text-[10px] text-[var(--label-secondary)]">Random starting order</span></button>
               </div>
-              <Button fullWidth size="lg" className="mt-4" disabled={busy || selectedPlayers.length < 2 || !selectedPlayers.includes(me.uid)} loading={busy} onClick={() => void run(async () => { await startTruthDare(chat.id, selectedPlayers, order); try { await sendChatMessageDb({ chat, sender: me, peerPublicKeyJwk, text: '🎲 Truth or Dare is live! Open + → Play game → Truth or Dare to join the circle.' }); } catch { setError('The game started, but the chat announcement could not be sent.'); } })}>Start Truth or Dare <Sparkles className="ms-1 h-4 w-4" /></Button>
+              <Button fullWidth size="lg" className="mt-4" disabled={busy || selectedPlayers.length < 2 || !selectedPlayers.includes(me.uid)} loading={busy} onClick={() => void run(async () => { await startTruthDare(chat.id, selectedPlayers, order); })}>Start Truth or Dare <Sparkles className="ms-1 h-4 w-4" /></Button>
             </section>
             <p className="text-center text-[11px] leading-relaxed text-[var(--label-secondary)]">Keep it friendly. Everyone can pass or skip. No dangerous, sexual, humiliating, or non-consensual challenges.</p>
           </div>

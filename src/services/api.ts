@@ -80,7 +80,7 @@ export interface DbMessage {
   durationSec?: number;
   voiceEffect?: VoiceEffect;
   inviteGameId?: string;
-  inviteGameType?: GameId;
+  inviteGameType?: GameId | 'truth_dare';
   deleted: boolean;
   pinned: boolean;
   readBy: string[];
@@ -147,10 +147,15 @@ export interface DbGameSession {
   creatorName: string;
   opponentId?: string;
   opponentName?: string;
-  status: 'waiting' | 'active' | 'finished';
+  status: 'waiting' | 'active' | 'paused' | 'finished' | 'expired' | 'cancelled' | 'abandoned';
   turnUid?: string;
   boardState: string;
   winnerUid?: string;
+  hostUid?: string;
+  expiresAt?: string | null;
+  completedAt?: string | null;
+  version?: number;
+  moveSequence?: number;
 }
 
 export interface SessionStateResponse {
@@ -938,9 +943,10 @@ export async function createMultiplayerGameDb(
   initialBoard: string,
   chatId?: string
 ): Promise<string> {
+  const clientRequestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : 'game-' + Date.now() + '-' + Math.random().toString(36).slice(2);
   const res = await apiRequest<{ id: string }>('/api/games', {
     method: 'POST',
-    body: JSON.stringify({ type, initialBoard, chatId }),
+    body: JSON.stringify({ type, initialBoard, chatId, clientRequestId }),
   });
   notifyTopic('games');
   return res.id;
@@ -951,8 +957,39 @@ export async function joinMultiplayerGameDb(gameId: string): Promise<void> {
   notifyTopic('games');
 }
 
+export async function resumeMultiplayerGameDb(gameId: string): Promise<void> {
+  await apiRequest(`/api/games/${encodeURIComponent(gameId)}/resume`, { method: 'POST' });
+  notifyTopic('games');
+}
+
+export async function rematchMultiplayerGameDb(gameId: string): Promise<string> {
+  const result = await apiRequest<{ id: string }>(`/api/games/${encodeURIComponent(gameId)}/rematch`, { method: 'POST' });
+  notifyTopic('games');
+  return result.id;
+}
+
+export async function deleteMultiplayerGameDb(gameId: string): Promise<void> {
+  await apiRequest(`/api/games/${encodeURIComponent(gameId)}`, { method: 'DELETE' });
+  notifyTopic('games');
+}
+
+export async function leaveRoomDb(roomId: string): Promise<void> {
+  await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/leave`, { method: 'POST' });
+  notifyTopic('rooms');
+}
+
+export async function deleteRoomDb(roomId: string): Promise<void> {
+  await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' });
+  notifyTopic('rooms');
+}
+
+export async function heartbeatRoomDb(roomId: string): Promise<void> {
+  await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/heartbeat`, { method: 'POST' });
+}
+
 export async function drawHighCardDb(gameId: string): Promise<void> {
-  await apiRequest(`/api/games/${encodeURIComponent(gameId)}/draw-card`, { method: 'POST' });
+  const idempotencyKey = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : 'draw-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+  await apiRequest('/api/games/' + encodeURIComponent(gameId) + '/draw-card', { method: 'POST', body: JSON.stringify({ idempotencyKey }) });
   notifyTopic('games');
 }
 
@@ -960,9 +997,10 @@ export async function submitGameMoveDb(
   gameId: string,
   action: { index: number } | { column: number }
 ): Promise<void> {
+  const idempotencyKey = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : 'move-' + Date.now() + '-' + Math.random().toString(36).slice(2);
   await apiRequest(`/api/games/${encodeURIComponent(gameId)}/move`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, idempotencyKey }),
   });
   notifyTopic('games');
 }
@@ -972,9 +1010,11 @@ export interface TruthDareSession {
   id: string;
   chatId: string;
   hostUid: string;
-  status: 'active' | 'finished';
+  status: 'active' | 'finished' | 'expired';
   playerOrder: string[];
   currentIndex: number;
+  lastActivityAt?: string;
+  expiresAt?: string | null;
   currentUid: string;
   askerUid: string;
   phase: 'choose' | 'prompt' | 'answer';

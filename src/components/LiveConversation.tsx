@@ -27,6 +27,7 @@ import {
   softDeleteMessageDb,
   subscribeToChatMembers,
   subscribeToMessages,
+  subscribeToTruthDare,
   joinMultiplayerGameDb,
   drawHighCardDb,
   togglePinMessageDb,
@@ -278,6 +279,8 @@ export function LiveConversation({
 
   const [activePanel, setActivePanel] = useState<ComposerPanel>('none');
   const [truthOrDareOpen, setTruthOrDareOpen] = useState(false);
+  const truthDareCurrentSessionRef = useRef<string | null>(null);
+  const truthDareDismissedSessionRef = useRef<string | null>(null);
   const [contextMsg, setContextMsg] = useState<DbMessage | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -364,6 +367,24 @@ export function LiveConversation({
       unsubMembers();
     };
   }, [chat.id, chat.name, me.uid, notificationPermission]);
+
+  useEffect(() => {
+    truthDareCurrentSessionRef.current = null;
+    truthDareDismissedSessionRef.current = null;
+    const unsubscribe = subscribeToTruthDare(chat.id, (next) => {
+      const session = next.session;
+      truthDareCurrentSessionRef.current = session?.id ?? null;
+      if (!session) {
+        truthDareDismissedSessionRef.current = null;
+        return;
+      }
+      const players = Array.isArray(session.playerOrder) ? session.playerOrder : [];
+      if (players.includes(me.uid) && truthDareDismissedSessionRef.current !== session.id) {
+        setTruthOrDareOpen(true);
+      }
+    });
+    return unsubscribe;
+  }, [chat.id, me.uid]);
 
   useEffect(() => {
     if (activePanel === 'none' && !contextMsg) return;
@@ -642,8 +663,10 @@ export function LiveConversation({
           chat={chat}
           me={me}
           members={members}
-          peerPublicKeyJwk={peerPublicKeyJwk}
-          onClose={() => setTruthOrDareOpen(false)}
+          onClose={() => {
+            truthDareDismissedSessionRef.current = truthDareCurrentSessionRef.current;
+            setTruthOrDareOpen(false);
+          }}
         />
       </Suspense>
     );
@@ -771,43 +794,58 @@ export function LiveConversation({
             const waveformBars = msg.kind === 'voice' ? generateWaveformBars(msg.id, 18) : [];
 
             if (msg.kind === 'game' && msg.inviteGameId && msg.inviteGameType && !msg.deleted) {
-              if (msg.inviteGameType === 'highcard') {
+              const linkedGame = games.find((item) => item.id === msg.inviteGameId) ?? null;
+              const gameName = msg.inviteGameType === 'tictactoe' ? 'Tic-tac-toe'
+                : msg.inviteGameType === 'connect4' ? 'Connect Four'
+                : msg.inviteGameType === 'highcard' ? 'High Card Duel'
+                : msg.inviteGameType === 'chess' ? 'Chess' : 'Multiplayer game';
+              const stateLabel = !linkedGame ? 'Loading match details'
+                : linkedGame.status === 'waiting' ? 'Waiting for a player'
+                : linkedGame.status === 'active' ? (linkedGame.turnUid === me.uid ? 'Your turn' : 'Match in progress')
+                : linkedGame.status === 'paused' ? 'Paused · can be resumed'
+                : linkedGame.status === 'finished' ? (linkedGame.winnerUid === 'draw' ? 'Draw · completed' : linkedGame.winnerUid === me.uid ? 'You won · completed' : 'Completed')
+                : 'Invitation expired or match unavailable';
+              if (msg.inviteGameType === 'truth_dare') {
                 return (
-                  <div key={msg.id} className={`my-1.5 flex w-full ${isMe ? 'justify-end' : 'justify-start'}`}>
-                    <InlineHighCardGame gameId={msg.inviteGameId} game={games.find((item) => item.id === msg.inviteGameId) ?? null} me={me} soundEnabled={soundEnabled} />
+                  <div key={msg.id} className={`content-grouped-card animate-msg my-1.5 flex w-full max-w-[320px] flex-col gap-3 p-4 ${isMe ? 'self-end' : 'self-start'}`}>
+                    <div className="flex items-center gap-3">
+                      <div className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-violet-500/10 text-violet-600"><Sparkles className="h-5 w-5" aria-hidden="true" /></div>
+                      <div className="min-w-0 flex-1"><div className="text-[14.5px] font-semibold text-[var(--label)]">Truth or Dare</div><div className="text-[12px] text-[var(--label-secondary)]">{isMe ? 'You started a shared game' : `${msg.senderName} started a shared game`}</div></div>
+                    </div>
+                    <div className="rounded-[12px] bg-[var(--fill-tertiary)] px-3 py-2 text-[12px] text-[var(--label-secondary)]">Live session · Shared across this conversation</div>
+                    <Button variant="primary" size="sm" fullWidth onClick={() => setTruthOrDareOpen(true)}>Open Truth or Dare</Button>
                   </div>
                 );
               }
+              if (msg.inviteGameType === 'highcard') {
+                return (
+                  <div key={msg.id} className={`my-1.5 flex w-full ${isMe ? 'justify-end' : 'justify-start'}`}>
+                    <InlineHighCardGame gameId={msg.inviteGameId} game={linkedGame} me={me} soundEnabled={soundEnabled} />
+                  </div>
+                );
+              }
+              const unavailable = !linkedGame || ['expired', 'cancelled', 'abandoned'].includes(linkedGame.status);
               return (
-                <div
-                  key={msg.id}
-                  className={`content-grouped-card animate-msg my-1.5 flex w-full max-w-[308px] flex-col gap-3 p-4 ${
-                    isMe ? 'self-end' : 'self-start'
-                  }`}
-                >
+                <div key={msg.id} className={`content-grouped-card animate-msg my-1.5 flex w-full max-w-[320px] flex-col gap-3 p-4 ${isMe ? 'self-end' : 'self-start'}`}>
                   <div className="flex items-center gap-3">
                     <div className="grid h-10 w-10 shrink-0 place-items-center rounded-[12px] bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-white/25">
                       <Gamepad2 className="h-5 w-5" aria-hidden="true" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-[14.5px] font-semibold text-[var(--label)]">
-                        {msg.inviteGameType === 'tictactoe' ? 'Tic-tac-toe' : 'Connect Four'}
-                      </div>
-                      <div className="text-[12px] text-[var(--label-secondary)]">
-                        {isMe ? 'You sent a live match invite' : `${msg.senderName} invited you`}
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[14.5px] font-semibold text-[var(--label)]">{gameName}</div>
+                      <div className="text-[12px] text-[var(--label-secondary)]">{isMe ? 'You started a match' : `${msg.senderName} invited you`}</div>
                     </div>
                   </div>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    fullWidth
-                    onClick={() => {
-                      playUiSound('pop', soundEnabled);
-                      onOpenGameSession(msg.inviteGameId!, msg.inviteGameType!);
-                    }}
-                  >
-                    Join match
+                  <div className="flex items-center justify-between gap-2 rounded-[12px] bg-[var(--fill-tertiary)] px-3 py-2">
+                    <span className="text-[12px] font-medium text-[var(--label-secondary)]">{stateLabel}</span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--label-tertiary)]">{linkedGame?.status ?? 'syncing'}</span>
+                  </div>
+                  {linkedGame?.opponentName && <div className="text-[12px] text-[var(--label-secondary)]">{linkedGame.creatorName} vs {linkedGame.opponentName}</div>}
+                  <Button variant={unavailable ? 'secondary' : 'primary'} size="sm" fullWidth disabled={unavailable} onClick={() => {
+                    playUiSound('pop', soundEnabled);
+                    onOpenGameSession(msg.inviteGameId!, msg.inviteGameType as GameId);
+                  }}>
+                    {unavailable ? 'Match unavailable' : linkedGame?.status === 'waiting' && !isMe ? 'Accept & join' : linkedGame?.status === 'finished' ? 'View result' : linkedGame?.status === 'paused' ? 'Resume match' : 'Open match'}
                   </Button>
                 </div>
               );

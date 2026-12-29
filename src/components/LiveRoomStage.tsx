@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Check, ChevronLeft, Copy, Pause, Play, Radio, Send } from 'lucide-react';
 import {
   sendRoomMessageDb,
+  heartbeatRoomDb,
   subscribeToRoomMessages,
   updateRoomPlaybackDb,
   type DbRoom,
@@ -32,6 +33,14 @@ export function LiveRoomStage({ room, me, soundEnabled, onBack }: LiveRoomStageP
 
   useEffect(() => {
     return subscribeToRoomMessages(room.id, setMessages);
+  }, [room.id]);
+
+  useEffect(() => {
+    let active = true;
+    const heartbeat = () => { if (active) void heartbeatRoomDb(room.id).catch(() => {}); };
+    heartbeat();
+    const timer = window.setInterval(heartbeat, 5 * 60 * 1000);
+    return () => { active = false; window.clearInterval(timer); };
   }, [room.id]);
 
   useEffect(() => {

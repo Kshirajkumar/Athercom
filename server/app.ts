@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { ensureNeonSchema, getDb, getPool, isDatabaseConfigured } from '../src/db/index.ts';
 import {
   alerts,
@@ -11,6 +11,8 @@ import {
   eventRsvps,
   events,
   games,
+  gameActions,
+  gameInvitations,
   messages,
   roomMembers,
   roomMessages,
@@ -1857,7 +1859,11 @@ export function createApiApp() {
   // ---------- Rooms Routes ----------
   app.get('/api/rooms', requireAuth, async (_req, res) => {
     try {
-      const rows = await getDb().select().from(rooms).orderBy(desc(rooms.createdAt)).limit(30);
+      const db = getDb();
+      const now = new Date();
+      await db.update(rooms).set({ status: 'expired', deletedAt: now, updatedAt: now })
+        .where(and(eq(rooms.status, 'active'), isNull(rooms.deletedAt), lt(rooms.lastActivityAt, new Date(now.getTime() - 86400000))));
+      const rows = await db.select().from(rooms).where(isNull(rooms.deletedAt)).orderBy(desc(rooms.createdAt)).limit(30);
       res.json({ rooms: rows });
     } catch (err) {
       console.error('Rooms fetch failed:', err);
@@ -1884,6 +1890,11 @@ export function createApiApp() {
           hostId: me.uid,
           hostName: me.name.slice(0, 60),
           peopleCount: 1,
+          status: 'active',
+          visibility: 'public',
+          maxMembers: 20,
+          lastActivityAt: new Date(),
+          expiresAt: new Date(Date.now() + 86400000),
           isPlaying: kind === 'watch',
           positionSec: 0,
           videoUrl: typeof videoUrl === 'string' && videoUrl.trim() ? videoUrl.trim().slice(0, 300) : null,
@@ -1943,13 +1954,15 @@ export function createApiApp() {
     }
     try {
       const db = getDb();
-      const room = await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, roomId)).limit(1);
-      if (!room[0]) {
-        res.status(404).json({ error: 'Room not found.' });
+      const room = await db.select().from(rooms).where(and(eq(rooms.id, roomId), isNull(rooms.deletedAt))).limit(1);
+      if (!room[0] || room[0].status !== 'active' || (room[0].expiresAt && room[0].expiresAt <= new Date())) {
+        res.status(410).json({ error: 'This room has expired or is no longer available.' });
         return;
       }
       let joined = false;
       await db.transaction(async (tx) => {
+        const lockSql = 'SELECT id FROM rooms WHERE id = ' + "'" + roomId.replace(/'/g, "''") + "'" + " AND status = 'active' AND deleted_at IS NULL FOR UPDATE";
+        await tx.execute(sql.raw(lockSql));
         const inserted = await tx.insert(roomMembers).values({
           roomId,
           uid: me.uid,
@@ -1958,17 +1971,78 @@ export function createApiApp() {
         }).onConflictDoNothing().returning({ uid: roomMembers.uid });
         joined = inserted.length > 0;
         if (joined) {
+          const membersNow = await tx.select({ uid: roomMembers.uid }).from(roomMembers).where(eq(roomMembers.roomId, roomId));
+          const memberCount = membersNow.length;
+          if (memberCount > room[0].maxMembers) throw new Error('ROOM_FULL');
           await tx.update(rooms)
-            .set({ peopleCount: sql`${rooms.peopleCount} + 1`, updatedAt: new Date() })
+            .set({ peopleCount: memberCount, lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 86400000), updatedAt: new Date() })
             .where(eq(rooms.id, roomId));
         }
       });
       broadcastTopicUpdate('rooms');
       res.json({ ok: true, joined });
     } catch (err) {
+      if (err instanceof Error && err.message === 'ROOM_FULL') { res.status(409).json({ error: 'This room has reached its player limit.' }); return; }
       console.error('Join room failed:', err);
       res.status(500).json({ error: 'Could not join room.' });
     }
+  });
+
+  app.post('/api/rooms/:roomId/heartbeat', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    try {
+      const db = getDb();
+      const member = await db.update(roomMembers).set({ lastSeenAt: new Date() })
+        .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid)))
+        .returning({ uid: roomMembers.uid });
+      if (!member[0]) { res.status(403).json({ error: 'You are not a member of this room.' }); return; }
+      await db.update(rooms).set({ lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 86400000), updatedAt: new Date() })
+        .where(and(eq(rooms.id, roomId), isNull(rooms.deletedAt), eq(rooms.status, 'active')));
+      res.json({ ok: true });
+    } catch (err) { console.error('Room heartbeat failed:', err); res.status(500).json({ error: 'Could not refresh room presence.' }); }
+  });
+
+  app.post('/api/rooms/:roomId/leave', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    try {
+      const db = getDb();
+      await db.transaction(async (tx) => {
+        const room = (await tx.select().from(rooms).where(eq(rooms.id, roomId)).limit(1))[0];
+        if (!room) return;
+        await tx.delete(roomMembers).where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid)));
+        const remaining = await tx.select().from(roomMembers).where(eq(roomMembers.roomId, roomId)).orderBy(asc(roomMembers.joinedAt));
+        if (remaining.length === 0) {
+          await tx.update(rooms).set({ status: 'expired', deletedAt: new Date(), peopleCount: 0, updatedAt: new Date() }).where(eq(rooms.id, roomId));
+        } else {
+          const nextHost = remaining.find((m) => m.role === 'host') ?? remaining[0];
+          if (room.hostId === me.uid) {
+            await tx.update(rooms).set({ hostId: nextHost.uid, hostName: nextHost.displayName, peopleCount: remaining.length, lastActivityAt: new Date(), updatedAt: new Date() }).where(eq(rooms.id, roomId));
+            await tx.update(roomMembers).set({ role: 'member' }).where(eq(roomMembers.roomId, roomId));
+            await tx.update(roomMembers).set({ role: 'host' }).where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, nextHost.uid)));
+          } else {
+            await tx.update(rooms).set({ peopleCount: remaining.length, lastActivityAt: new Date(), updatedAt: new Date() }).where(eq(rooms.id, roomId));
+          }
+        }
+      });
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true });
+    } catch (err) { console.error('Leave room failed:', err); res.status(500).json({ error: 'Could not leave room.' }); }
+  });
+
+  app.delete('/api/rooms/:roomId', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const roomId = String(req.params.roomId || '');
+    try {
+      const rows = await getDb().update(rooms)
+        .set({ status: 'deleted', deletedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(rooms.id, roomId), eq(rooms.hostId, me.uid), isNull(rooms.deletedAt)))
+        .returning({ id: rooms.id });
+      if (!rows[0]) { res.status(403).json({ error: 'Only the current room host can delete this room.' }); return; }
+      broadcastTopicUpdate('rooms');
+      res.json({ ok: true });
+    } catch (err) { console.error('Delete room failed:', err); res.status(500).json({ error: 'Could not delete room.' }); }
   });
 
   app.get('/api/rooms/:roomId/messages', requireAuth, async (req: AuthedRequest, res) => {
@@ -1976,8 +2050,11 @@ export function createApiApp() {
     const roomId = String(req.params.roomId || '');
     try {
       const db = getDb();
+      const activeRoom = await db.select({ id: rooms.id }).from(rooms)
+        .where(and(eq(rooms.id, roomId), eq(rooms.status, 'active'), isNull(rooms.deletedAt))).limit(1);
       const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
         .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!activeRoom[0]) { res.status(410).json({ error: 'This room is no longer available.' }); return; }
       if (!membership[0]) {
         res.status(403).json({ error: 'Join this room to view its chat.' });
         return;
@@ -2006,18 +2083,19 @@ export function createApiApp() {
     }
     try {
       const db = getDb();
+      const activeRoom = await db.select({ id: rooms.id }).from(rooms)
+        .where(and(eq(rooms.id, roomId), eq(rooms.status, 'active'), isNull(rooms.deletedAt))).limit(1);
       const membership = await db.select({ uid: roomMembers.uid }).from(roomMembers)
         .where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid))).limit(1);
+      if (!activeRoom[0]) { res.status(410).json({ error: 'This room is no longer available.' }); return; }
       if (!membership[0]) {
         res.status(403).json({ error: 'Join this room before sending messages.' });
         return;
       }
-      await db.insert(roomMessages).values({
-        id: newId('rmsg'),
-        roomId,
-        senderId: me.uid,
-        senderName: me.name.slice(0, 60),
-        text: clean,
+      await db.transaction(async (tx) => {
+        await tx.insert(roomMessages).values({ id: newId('rmsg'), roomId, senderId: me.uid, senderName: me.name.slice(0, 60), text: clean });
+        await tx.update(roomMembers).set({ lastSeenAt: new Date() }).where(and(eq(roomMembers.roomId, roomId), eq(roomMembers.uid, me.uid)));
+        await tx.update(rooms).set({ lastActivityAt: new Date(), expiresAt: new Date(Date.now() + 86400000), updatedAt: new Date() }).where(eq(rooms.id, roomId));
       });
       broadcastTopicUpdate(`room_messages:${roomId}`);
       res.status(201).json({ ok: true });
@@ -2136,10 +2214,11 @@ export function createApiApp() {
   app.get('/api/alerts', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
     try {
-      const rows = await getDb()
-        .select()
-        .from(alerts)
-        .where(eq(alerts.recipientUid, me.uid))
+      const db = getDb();
+      const now = new Date();
+      await db.delete(alerts).where(lt(alerts.expiresAt, now));
+      const rows = await db.select().from(alerts)
+        .where(and(eq(alerts.recipientUid, me.uid), or(isNull(alerts.expiresAt), gt(alerts.expiresAt, now))))
         .orderBy(desc(alerts.createdAt))
         .limit(40);
       res.json({ alerts: rows });
@@ -2183,14 +2262,21 @@ export function createApiApp() {
     const me = req.authUser!;
     try {
       const db = getDb();
+      const now = new Date();
+      await db.update(games).set({ status: 'expired', expiresAt: null, updatedAt: now })
+        .where(and(eq(games.status, 'waiting'), lt(games.expiresAt, now)));
+      await db.update(games).set({ status: 'expired', expiresAt: null, updatedAt: now })
+        .where(and(eq(games.status, 'active'), lt(games.lastActivityAt, new Date(now.getTime() - 7 * 86400000))));
+      await db.update(games).set({ status: 'expired', expiresAt: null, updatedAt: now })
+        .where(and(eq(games.status, 'paused'), lt(games.expiresAt, now)));
       const rows = await db
         .select()
         .from(games)
-        .where(or(
+        .where(and(isNull(games.deletedAt), or(
           eq(games.creatorId, me.uid),
           eq(games.opponentId, me.uid),
           inArray(games.chatId, db.select({ chatId: chatMembers.chatId }).from(chatMembers).where(eq(chatMembers.uid, me.uid)))
-        ))
+        )))
         .orderBy(desc(games.updatedAt))
         .limit(25);
       res.json({ games: rows });
@@ -2206,6 +2292,7 @@ export function createApiApp() {
       type?: string;
       initialBoard?: string;
       chatId?: string;
+      clientRequestId?: string;
     };
     if (!type || !VALID_GAME_TYPES.has(type) || typeof initialBoard !== 'string') {
       res.status(400).json({ error: 'Invalid game parameters.' });
@@ -2221,7 +2308,14 @@ export function createApiApp() {
           return;
         }
       }
+      const requestId = typeof req.body?.clientRequestId === 'string' ? req.body.clientRequestId.trim().slice(0, 100) : '';
+      if (requestId) {
+        const existing = await db.select({ id: games.id }).from(games)
+          .where(and(eq(games.creatorId, me.uid), eq(games.clientRequestId, requestId))).limit(1);
+        if (existing[0]) { res.status(200).json({ id: existing[0].id, reused: true }); return; }
+      }
       const id = newId('game');
+      const now = new Date();
       await db.insert(games).values({
         id,
         type,
@@ -2230,6 +2324,10 @@ export function createApiApp() {
         creatorName: me.name.slice(0, 60),
         status: 'waiting',
         turnUid: me.uid,
+        hostUid: me.uid,
+        lastActivityAt: now,
+        expiresAt: new Date(now.getTime() + 86400000),
+        clientRequestId: requestId || null,
         // Card-game state is initialized by the server; never accept a client-supplied
         // deck, score, or pre-drawn cards as authoritative state.
         boardState: type === 'highcard'
@@ -2240,6 +2338,16 @@ export function createApiApp() {
               ? Array(6).fill('-------').join('|')
               : initialBoard.slice(0, 400),
       });
+      if (chatId) {
+        const recipients = await db.select({ uid: chatMembers.uid }).from(chatMembers)
+          .where(and(eq(chatMembers.chatId, chatId), ne(chatMembers.uid, me.uid)));
+        if (recipients.length) {
+          await db.insert(gameInvitations).values(recipients.map((recipient) => ({
+            id: newId('ginv'), gameId: id, chatId, inviterUid: me.uid, inviteeUid: recipient.uid,
+            status: 'pending', expiresAt: new Date(now.getTime() + 86400000),
+          }))).onConflictDoNothing();
+        }
+      }
       broadcastTopicUpdate('games');
       res.status(201).json({ id });
     } catch (err) {
@@ -2255,7 +2363,7 @@ export function createApiApp() {
       const db = getDb();
       const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
       const game = rows[0];
-      if (!game || game.status !== 'waiting' || game.creatorId === me.uid) {
+      if (!game || game.deletedAt || game.status !== 'waiting' || game.creatorId === me.uid || (game.expiresAt && game.expiresAt <= new Date())) {
         res.status(400).json({ error: 'Game cannot be joined.' });
         return;
       }
@@ -2274,14 +2382,18 @@ export function createApiApp() {
           opponentName: me.name.slice(0, 60),
           status: 'active',
           turnUid: me.uid,
+          lastActivityAt: new Date(),
+          expiresAt: new Date(Date.now() + 7 * 86400000),
           updatedAt: new Date(),
         })
-        .where(and(eq(games.id, gameId), eq(games.status, 'waiting')))
+        .where(and(eq(games.id, gameId), eq(games.status, 'waiting'), gt(games.expiresAt, new Date()), isNull(games.deletedAt)))
         .returning({ id: games.id });
       if (joined.length === 0) {
         res.status(409).json({ error: 'This match has already been joined.' });
         return;
       }
+      await db.update(gameInvitations).set({ status: 'accepted', respondedAt: new Date() })
+        .where(and(eq(gameInvitations.gameId, gameId), eq(gameInvitations.inviteeUid, me.uid), eq(gameInvitations.status, 'pending')));
       broadcastTopicUpdate('games', [game.creatorId, me.uid]);
       res.json({ ok: true });
     } catch (err) {
@@ -2290,15 +2402,34 @@ export function createApiApp() {
     }
   });
 
+  app.post('/api/games/:gameId/decline', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const declined = await getDb().update(gameInvitations)
+        .set({ status: 'declined', respondedAt: new Date() })
+        .where(and(eq(gameInvitations.gameId, gameId), eq(gameInvitations.inviteeUid, me.uid), eq(gameInvitations.status, 'pending'), gt(gameInvitations.expiresAt, new Date())))
+        .returning({ id: gameInvitations.id });
+      if (!declined[0]) { res.status(404).json({ error: 'Invitation not found or expired.' }); return; }
+      broadcastTopicUpdate('games');
+      res.json({ ok: true });
+    } catch (err) { console.error('Decline game invite failed:', err); res.status(500).json({ error: 'Could not decline this invitation.' }); }
+  });
+
   // Server-authoritative card draw for the in-chat High Card Duel.
   app.post('/api/games/:gameId/draw-card', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
     const gameId = String(req.params.gameId || '');
+    const idempotencyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim().slice(0, 120) : '';
+    if (idempotencyKey.length < 8) { res.status(400).json({ error: 'A unique idempotency key is required for this draw.' }); return; }
     try {
       const db = getDb();
+      const priorAction = await db.select({ id: gameActions.id }).from(gameActions)
+        .where(and(eq(gameActions.gameId, gameId), eq(gameActions.actorUid, me.uid), eq(gameActions.idempotencyKey, idempotencyKey))).limit(1);
+      if (priorAction[0]) { res.json({ ok: true, duplicate: true }); return; }
       const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
       const game = rows[0];
-      if (!game || game.type !== 'highcard' || game.status !== 'active') {
+      if (!game || game.deletedAt || game.type !== 'highcard' || game.status !== 'active' || (game.expiresAt && game.expiresAt <= new Date())) {
         res.status(404).json({ error: 'Card match is not active.' });
         return;
       }
@@ -2368,11 +2499,19 @@ export function createApiApp() {
         }
       }
 
-      const saved = await db.update(games)
-        .set({ boardState: JSON.stringify(nextBoard).slice(0, 400), turnUid: nextTurnUid, status: nextStatus, winnerUid, updatedAt: new Date() })
-        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active')))
-        .returning({ id: games.id });
-      if (saved.length === 0) {
+      const saved = await db.transaction(async (tx) => {
+        const updated = await tx.update(games)
+          .set({ boardState: JSON.stringify(nextBoard).slice(0, 400), turnUid: nextTurnUid, status: nextStatus, winnerUid,
+            lastActivityAt: new Date(), expiresAt: nextStatus === 'finished' ? null : new Date(Date.now() + 7 * 86400000),
+            completedAt: nextStatus === 'finished' ? new Date() : null, version: game.version + 1,
+            moveSequence: game.moveSequence + 1, updatedAt: new Date() })
+          .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active'), eq(games.boardState, game.boardState)))
+          .returning({ id: games.id });
+        if (!updated[0]) return false;
+        await tx.insert(gameActions).values({ id: newId('gact'), gameId, actorUid: me.uid, idempotencyKey, action: { draw: 1 }, resultingVersion: game.version + 1 });
+        return true;
+      });
+      if (!saved) {
         res.status(409).json({ error: 'The match changed before your card was saved. Refresh and try again.' });
         return;
       }
@@ -2387,18 +2526,23 @@ export function createApiApp() {
   app.post('/api/games/:gameId/move', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
     const gameId = String(req.params.gameId || '');
-    const body = req.body as { action?: { index?: number; column?: number } };
+    const body = req.body as { action?: { index?: number; column?: number }; idempotencyKey?: string };
     const action = body?.action;
+    const idempotencyKey = typeof body?.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0, 120) : '';
+    if (idempotencyKey.length < 8) { res.status(400).json({ error: 'A unique idempotency key is required for every move.' }); return; }
     if (!action || (action.index === undefined && action.column === undefined)) {
       res.status(400).json({ error: 'A valid move action is required.' });
       return;
     }
     try {
       const db = getDb();
+      const priorAction = await db.select({ id: gameActions.id }).from(gameActions)
+        .where(and(eq(gameActions.gameId, gameId), eq(gameActions.actorUid, me.uid), eq(gameActions.idempotencyKey, idempotencyKey))).limit(1);
+      if (priorAction[0]) { res.json({ ok: true, duplicate: true }); return; }
       const rows = await db.select().from(games).where(eq(games.id, gameId)).limit(1);
       const game = rows[0];
-      if (!game || game.status !== 'active') {
-        res.status(404).json({ error: 'This game is not active.' });
+      if (!game || game.deletedAt || game.status !== 'active' || (game.expiresAt && game.expiresAt <= new Date())) {
+        res.status(410).json({ error: 'This game is no longer active. Start a new match to continue.' });
         return;
       }
       if (!game.opponentId || (game.creatorId !== me.uid && game.opponentId !== me.uid)) {
@@ -2489,11 +2633,19 @@ export function createApiApp() {
       const finished = winner !== null;
       const winnerUid = winner === 'creator' ? game.creatorId : winner === 'opponent' ? game.opponentId : winner === 'draw' ? 'draw' : null;
       const nextTurnUid = finished ? me.uid : (me.uid === game.creatorId ? game.opponentId : game.creatorId);
-      const moved = await db.update(games)
-        .set({ boardState: nextBoard, turnUid: nextTurnUid, status: finished ? 'finished' : 'active', winnerUid, updatedAt: new Date() })
-        .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active'), eq(games.boardState, game.boardState)))
-        .returning({ id: games.id });
-      if (moved.length === 0) {
+      const moved = await db.transaction(async (tx) => {
+        const updated = await tx.update(games)
+          .set({ boardState: nextBoard, turnUid: nextTurnUid, status: finished ? 'finished' : 'active', winnerUid,
+            lastActivityAt: new Date(), expiresAt: finished ? null : new Date(Date.now() + 7 * 86400000),
+            completedAt: finished ? new Date() : null, version: game.version + 1,
+            moveSequence: game.moveSequence + 1, updatedAt: new Date() })
+          .where(and(eq(games.id, gameId), eq(games.turnUid, me.uid), eq(games.status, 'active'), eq(games.boardState, game.boardState)))
+          .returning({ id: games.id });
+        if (!updated[0]) return false;
+        await tx.insert(gameActions).values({ id: newId('gact'), gameId, actorUid: me.uid, idempotencyKey, action: action as Record<string, number>, resultingVersion: game.version + 1 });
+        return true;
+      });
+      if (!moved) {
         res.status(409).json({ error: 'The game changed before your move was saved. Refresh and try again.' });
         return;
       }
@@ -2502,6 +2654,143 @@ export function createApiApp() {
     } catch (err) {
       console.error('Submit game move failed:', err);
       res.status(500).json({ error: 'Could not submit move.' });
+    }
+  });
+
+  app.post('/api/games/:gameId/disconnect', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const rows = await getDb().update(games)
+        .set({ status: 'paused', expiresAt: new Date(Date.now() + 86400000), lastActivityAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), or(eq(games.creatorId, me.uid), eq(games.opponentId, me.uid)), eq(games.status, 'active')))
+        .returning({ creatorId: games.creatorId, opponentId: games.opponentId });
+      if (!rows[0]) { res.status(404).json({ error: 'Active match not found.' }); return; }
+      broadcastTopicUpdate('games', [rows[0].creatorId, rows[0].opponentId].filter((uid): uid is string => Boolean(uid)));
+      res.json({ ok: true, status: 'paused' });
+    } catch (err) { console.error('Pause game failed:', err); res.status(500).json({ error: 'Could not pause this match.' }); }
+  });
+
+  app.post('/api/games/:gameId/resume', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const rows = await getDb().update(games)
+        .set({ status: 'active', expiresAt: new Date(Date.now() + 7 * 86400000), lastActivityAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), or(eq(games.creatorId, me.uid), eq(games.opponentId, me.uid)), eq(games.status, 'paused'), gt(games.expiresAt, new Date())))
+        .returning({ creatorId: games.creatorId, opponentId: games.opponentId });
+      if (!rows[0]) { res.status(410).json({ error: 'This match expired or cannot be resumed.' }); return; }
+      broadcastTopicUpdate('games', [rows[0].creatorId, rows[0].opponentId].filter((uid): uid is string => Boolean(uid)));
+      res.json({ ok: true, status: 'active' });
+    } catch (err) { console.error('Resume game failed:', err); res.status(500).json({ error: 'Could not resume this match.' }); }
+  });
+
+  app.post('/api/games/:gameId/rematch', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const db = getDb();
+      const previous = (await db.select().from(games).where(eq(games.id, gameId)).limit(1))[0];
+      if (!previous || previous.deletedAt || !['finished','expired','cancelled'].includes(previous.status) ||
+          (previous.creatorId !== me.uid && previous.opponentId !== me.uid)) {
+        res.status(403).json({ error: 'Only a participant can rematch a completed match.' }); return;
+      }
+      if (previous.chatId) {
+        const member = await db.select({ uid: chatMembers.uid }).from(chatMembers)
+          .where(and(eq(chatMembers.chatId, previous.chatId), eq(chatMembers.uid, me.uid))).limit(1);
+        if (!member[0]) { res.status(403).json({ error: 'You no longer belong to this conversation.' }); return; }
+      }
+      const id = newId('game');
+      const now = new Date();
+      const boardState = previous.type === 'highcard' ? JSON.stringify({ round: 1, draws: {}, scores: {} })
+        : previous.type === 'tictactoe' ? '---------' : previous.type === 'connect4' ? Array(6).fill('-------').join('|') : previous.boardState;
+      await db.insert(games).values({
+        id, type: previous.type, chatId: previous.chatId, creatorId: me.uid, creatorName: me.name.slice(0, 60),
+        status: 'waiting', turnUid: me.uid, boardState, hostUid: me.uid, lastActivityAt: now,
+        expiresAt: new Date(now.getTime() + 86400000), rematchOf: previous.id,
+      });
+      if (previous.chatId) {
+        await db.insert(messages).values({
+          id: newId('msg'), chatId: previous.chatId, senderId: me.uid, senderName: me.name.slice(0, 60),
+          senderInitial: me.name.charAt(0).toUpperCase(), kind: 'game', text: 'New rematch invitation',
+          inviteGameId: id, inviteGameType: previous.type,
+        });
+        broadcastTopicUpdate('messages:' + previous.chatId);
+      }
+      broadcastTopicUpdate('games');
+      res.status(201).json({ id });
+    } catch (err) { console.error('Create rematch failed:', err); res.status(500).json({ error: 'Could not create a rematch.' }); }
+  });
+
+  app.post('/api/games/:gameId/cancel', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const cancelled = await getDb().update(games)
+        .set({ status: 'cancelled', cancelledAt: new Date(), expiresAt: null, updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), eq(games.creatorId, me.uid), eq(games.status, 'waiting'), isNull(games.deletedAt)))
+        .returning({ creatorId: games.creatorId, opponentId: games.opponentId });
+      if (!cancelled[0]) { res.status(409).json({ error: 'Only the creator can cancel a waiting match.' }); return; }
+      broadcastTopicUpdate('games', [cancelled[0].creatorId, cancelled[0].opponentId].filter((uid): uid is string => Boolean(uid)));
+      res.json({ ok: true });
+    } catch (err) { console.error('Cancel game failed:', err); res.status(500).json({ error: 'Could not cancel this match.' }); }
+  });
+
+  app.delete('/api/games/:gameId', requireAuth, async (req: AuthedRequest, res) => {
+    const me = req.authUser!;
+    const gameId = String(req.params.gameId || '');
+    try {
+      const deleted = await getDb().update(games)
+        .set({ deletedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(games.id, gameId), or(eq(games.creatorId, me.uid), eq(games.opponentId, me.uid)),
+          inArray(games.status, ['finished','expired','cancelled'])))
+        .returning({ creatorId: games.creatorId, opponentId: games.opponentId });
+      if (!deleted[0]) { res.status(409).json({ error: 'Only completed, expired or cancelled matches can be removed from history.' }); return; }
+      broadcastTopicUpdate('games', [deleted[0].creatorId, deleted[0].opponentId].filter((uid): uid is string => Boolean(uid)));
+      res.json({ ok: true });
+    } catch (err) { console.error('Delete game failed:', err); res.status(500).json({ error: 'Could not remove this game.' }); }
+  });
+
+  // Vercel Cron invokes this once daily. Chat conversations and messages
+  // are intentionally excluded from transient-session cleanup.
+  app.get('/api/maintenance/cleanup', async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret) { res.status(503).json({ error: 'Cleanup secret is not configured.' }); return; }
+    const authHeader = req.header('authorization') ?? '';
+    const supplied = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const expectedBytes = Buffer.from(secret);
+    const suppliedBytes = Buffer.from(supplied);
+    if (expectedBytes.length !== suppliedBytes.length || !crypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    try {
+      const result = await getPool().query('SELECT * FROM public.athercom_cleanup_transient_sessions()');
+      res.json({ ok: true, cleanup: result.rows[0] ?? null });
+    } catch (err) {
+      console.error('Lifecycle cleanup failed:', err);
+      res.status(500).json({ error: 'Lifecycle cleanup failed.' });
+    }
+  });
+
+  // Vercel Cron invokes this endpoint daily. The cleanup function affects
+  // transient sessions and expired alerts only; chats/messages remain permanent.
+  app.get('/api/maintenance/cleanup', async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (!secret) { res.status(503).json({ error: 'Cleanup secret is not configured.' }); return; }
+    const supplied = req.header('authorization')?.replace(/^Bearer\\s+/i, '') ?? '';
+    const expectedBytes = Buffer.from(secret);
+    const suppliedBytes = Buffer.from(supplied);
+    if (expectedBytes.length !== suppliedBytes.length || !crypto.timingSafeEqual(expectedBytes, suppliedBytes)) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    try {
+      const result = await getPool().query('SELECT * FROM public.athercom_cleanup_transient_sessions()');
+      res.json({ ok: true, cleanup: result.rows[0] ?? null });
+    } catch (err) {
+      console.error('Lifecycle cleanup failed:', err);
+      res.status(500).json({ error: 'Lifecycle cleanup failed.' });
     }
   });
 
@@ -2523,8 +2812,12 @@ export function createApiApp() {
         res.status(403).json({ error: 'You are not a member of this conversation.' });
         return;
       }
+      await getPool().query(
+        "UPDATE truth_dare_sessions SET status = 'expired', expires_at = NULL, updated_at = NOW() WHERE chat_id = $1 AND status = 'active' AND ((expires_at IS NOT NULL AND expires_at <= NOW()) OR last_activity_at <= NOW() - INTERVAL '24 hours')",
+        [chatId]
+      );
       const sessionResult = await getPool().query(
-        "SELECT id, chat_id AS \"chatId\", host_uid AS \"hostUid\", status, player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", phase, current_kind AS \"currentKind\", round_number AS \"roundNumber\", updated_at AS \"updatedAt\" FROM truth_dare_sessions WHERE chat_id = $1 AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
+        "SELECT id, chat_id AS \"chatId\", host_uid AS \"hostUid\", status, player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", phase, current_kind AS \"currentKind\", round_number AS \"roundNumber\", last_activity_at AS \"lastActivityAt\", expires_at AS \"expiresAt\", updated_at AS \"updatedAt\" FROM truth_dare_sessions WHERE chat_id = $1 AND status = 'active' ORDER BY updated_at DESC LIMIT 1",
         [chatId]
       );
       const session = sessionResult.rows[0] ?? null;
@@ -2617,11 +2910,16 @@ export function createApiApp() {
       const currentUid = order[0];
       const askerUid = order[1 % order.length];
       await client.query(
-        "INSERT INTO truth_dare_sessions (id, chat_id, host_uid, status, player_order, current_index, current_uid, asker_uid, phase, round_number) VALUES ($1,$2,$3,'active',$4::jsonb,0,$5,$6,'choose',1)",
+        "INSERT INTO truth_dare_sessions (id, chat_id, host_uid, status, player_order, current_index, current_uid, asker_uid, phase, round_number, last_activity_at, expires_at) VALUES ($1,$2,$3,'active',$4::jsonb,0,$5,$6,'choose',1,NOW(),NOW() + INTERVAL '24 hours')",
         [id, chatId, me.uid, JSON.stringify(order), currentUid, askerUid]
+      );
+      await client.query(
+        "INSERT INTO messages (id, chat_id, sender_id, sender_name, sender_initial, kind, text, invite_game_id, invite_game_type) VALUES ($1,$2,$3,$4,$5,'game',$6,$7,'truth_dare')",
+        [newId('msg'), chatId, me.uid, me.name.slice(0, 60), me.name.charAt(0).toUpperCase(), '🎲 Truth or Dare is live. Tap to open the shared game.', id]
       );
       await client.query('COMMIT');
       broadcastTopicUpdate('truth_dare', order);
+      broadcastTopicUpdate('messages:' + chatId);
       res.status(201).json({ id });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
@@ -2646,7 +2944,7 @@ export function createApiApp() {
     }
     try {
       const result = await getPool().query(
-        "UPDATE truth_dare_sessions SET current_kind = $3, phase = 'prompt', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'choose' AND current_uid = $2 RETURNING chat_id AS \"chatId\", player_order AS \"playerOrder\"",
+        "UPDATE truth_dare_sessions SET current_kind = $3, phase = 'prompt', last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'choose' AND current_uid = $2 AND (expires_at IS NULL OR expires_at > NOW()) RETURNING chat_id AS \"chatId\", player_order AS \"playerOrder\"",
         [sessionId, me.uid, kind]
       );
       if (!result.rowCount) {
@@ -2671,7 +2969,7 @@ export function createApiApp() {
     }
     try {
       const result = await getPool().query(
-        "WITH updated AS (UPDATE truth_dare_sessions SET phase = 'answer', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 RETURNING current_uid, asker_uid, current_kind, round_number, player_order) INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) SELECT $3, $1, round_number, current_uid, asker_uid, current_kind, $4, '' FROM updated RETURNING session_id",
+        "WITH updated AS (UPDATE truth_dare_sessions SET phase = 'answer', last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1 AND status = 'active' AND phase = 'prompt' AND asker_uid = $2 AND (expires_at IS NULL OR expires_at > NOW()) RETURNING current_uid, asker_uid, current_kind, round_number, player_order) INSERT INTO truth_dare_turns (id, session_id, round_number, selected_uid, asker_uid, kind, prompt, answer) SELECT $3, $1, round_number, current_uid, asker_uid, current_kind, $4, '' FROM updated RETURNING session_id",
         [sessionId, me.uid, newId('tdturn'), prompt]
       );
       if (!result.rowCount) {
@@ -2702,7 +3000,7 @@ export function createApiApp() {
     try {
       await client.query('BEGIN');
       const rows = await client.query(
-        "SELECT chat_id AS \"chatId\", player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", round_number AS \"roundNumber\" FROM truth_dare_sessions WHERE id = $1 AND status = 'active' AND phase = 'answer' FOR UPDATE",
+        "SELECT chat_id AS \"chatId\", player_order AS \"playerOrder\", current_index AS \"currentIndex\", current_uid AS \"currentUid\", asker_uid AS \"askerUid\", round_number AS \"roundNumber\" FROM truth_dare_sessions WHERE id = $1 AND status = 'active' AND phase = 'answer' AND (expires_at IS NULL OR expires_at > NOW()) FOR UPDATE",
         [sessionId]
       );
       const s = rows.rows[0];
@@ -2725,7 +3023,7 @@ export function createApiApp() {
       const nextUid = order[nextIndex];
       const askerUid = order[(nextIndex + 1) % order.length];
       await client.query(
-        "UPDATE truth_dare_sessions SET current_index = $2, current_uid = $3, asker_uid = $4, phase = 'choose', current_kind = NULL, round_number = round_number + 1, updated_at = NOW() WHERE id = $1",
+        "UPDATE truth_dare_sessions SET current_index = $2, current_uid = $3, asker_uid = $4, phase = 'choose', current_kind = NULL, round_number = round_number + 1, last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1",
         [sessionId, nextIndex, nextUid, askerUid]
       );
       await client.query('COMMIT');
@@ -2745,7 +3043,7 @@ export function createApiApp() {
     const sessionId = String(req.params.sessionId || '').slice(0, 160);
     try {
       const rows = await getPool().query(
-        "UPDATE truth_dare_sessions SET current_index = (current_index + 1) % jsonb_array_length(player_order), current_uid = player_order ->> ((current_index + 1) % jsonb_array_length(player_order)), asker_uid = player_order ->> ((current_index + 2) % jsonb_array_length(player_order)), phase = 'choose', current_kind = NULL, round_number = round_number + 1, updated_at = NOW() WHERE id = $1 AND status = 'active' AND (current_uid = $2 OR host_uid = $2) RETURNING player_order AS \"playerOrder\"",
+        "UPDATE truth_dare_sessions SET current_index = (current_index + 1) % jsonb_array_length(player_order), current_uid = player_order ->> ((current_index + 1) % jsonb_array_length(player_order)), asker_uid = player_order ->> ((current_index + 2) % jsonb_array_length(player_order)), phase = 'choose', current_kind = NULL, round_number = round_number + 1, last_activity_at = NOW(), expires_at = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE id = $1 AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW()) AND (current_uid = $2 OR host_uid = $2) RETURNING player_order AS \"playerOrder\"",
         [sessionId, me.uid]
       );
       if (!rows.rowCount) {
@@ -2765,7 +3063,7 @@ export function createApiApp() {
     const sessionId = String(req.params.sessionId || '').slice(0, 160);
     try {
       const rows = await getPool().query(
-        "UPDATE truth_dare_sessions SET status = 'finished', updated_at = NOW() WHERE id = $1 AND host_uid = $2 AND status = 'active' RETURNING player_order AS \"playerOrder\"",
+        "UPDATE truth_dare_sessions SET status = 'finished', expires_at = NULL, last_activity_at = NOW(), updated_at = NOW() WHERE id = $1 AND host_uid = $2 AND status = 'active' RETURNING player_order AS \"playerOrder\"",
         [sessionId, me.uid]
       );
       if (!rows.rowCount) {
