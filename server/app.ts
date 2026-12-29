@@ -2887,8 +2887,13 @@ export function createApiApp() {
         "INSERT INTO truth_dare_sessions (id, chat_id, host_uid, status, player_order, current_index, current_uid, asker_uid, phase, round_number) VALUES ($1,$2,$3,'active',$4::jsonb,0,$5,$6,'choose',1)",
         [id, chatId, me.uid, JSON.stringify(order), currentUid, askerUid]
       );
+      await client.query(
+        "INSERT INTO messages (id, chat_id, sender_id, sender_name, sender_initial, kind, text, invite_game_id, invite_game_type) VALUES ($1,$2,$3,$4,$5,'game',$6,$7,'truth_dare')",
+        [newId('msg'), chatId, me.uid, me.name.slice(0, 60), me.name.charAt(0).toUpperCase(), '🎲 Truth or Dare is live. Tap to open the shared game.', id]
+      );
       await client.query('COMMIT');
       broadcastTopicUpdate('truth_dare', order);
+      broadcastTopicUpdate('messages:' + chatId);
       res.status(201).json({ id });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
