@@ -1713,9 +1713,10 @@ export function createApiApp() {
       // If the object upload succeeded but the message/attachment transaction
       // failed, remove the unreferenced object immediately. The scheduled
       // orphan sweep remains the fallback for cleanup failures.
-      if (uploadedStorage && !attachmentPersisted) {
+      const orphanedStorage = uploadedStorage as { bucket: string; key: string; sizeBytes: number } | null;
+      if (orphanedStorage && !attachmentPersisted) {
         try {
-          await deleteAttachmentFromObjectStorage(uploadedStorage.bucket, uploadedStorage.key);
+          await deleteAttachmentFromObjectStorage(orphanedStorage.bucket, orphanedStorage.key);
         } catch (cleanupError) {
           console.warn('Failed to roll back orphaned attachment upload:', cleanupError);
         }
