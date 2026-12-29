@@ -843,7 +843,7 @@ export function LiveConversation({
                   {linkedGame?.opponentName && <div className="text-[12px] text-[var(--label-secondary)]">{linkedGame.creatorName} vs {linkedGame.opponentName}</div>}
                   <Button variant={unavailable ? 'secondary' : 'primary'} size="sm" fullWidth disabled={unavailable} onClick={() => {
                     playUiSound('pop', soundEnabled);
-                    onOpenGameSession(msg.inviteGameId!, msg.inviteGameType!);
+                    onOpenGameSession(msg.inviteGameId!, msg.inviteGameType as GameId);
                   }}>
                     {unavailable ? 'Match unavailable' : linkedGame?.status === 'waiting' && !isMe ? 'Accept & join' : linkedGame?.status === 'finished' ? 'View result' : linkedGame?.status === 'paused' ? 'Resume match' : 'Open match'}
                   </Button>
