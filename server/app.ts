@@ -1569,6 +1569,7 @@ export function createApiApp() {
 
   app.post('/api/chats/:chatId/messages', requireAuth, async (req: AuthedRequest, res) => {
     const me = req.authUser!;
+    let uploadedStorage: { bucket: string; key: string; sizeBytes: number } | null = null;
     const chatId = String(req.params.chatId || '');
     const body = req.body as {
       kind?: string;
@@ -1609,7 +1610,7 @@ export function createApiApp() {
       let attachmentId: string | null = null;
       const preview = (body.preview || body.text || 'New message').slice(0, 160);
 
-      let uploadedStorage: { bucket: string; key: string; sizeBytes: number } | null = null;
+
       if (body.attachment?.dataUrl) {
         attachmentId = newId('att');
         if (isObjectStorageConfigured()) {
@@ -1707,6 +1708,16 @@ export function createApiApp() {
 
       res.status(201).json({ id: msgId });
     } catch (err) {
+      // If the object upload succeeded but the message/attachment transaction
+      // failed, remove the unreferenced object immediately. The scheduled
+      // orphan sweep remains the fallback for cleanup failures.
+      if (uploadedStorage) {
+        try {
+          await deleteAttachmentFromObjectStorage(uploadedStorage.bucket, uploadedStorage.key);
+        } catch (cleanupError) {
+          console.warn('Failed to roll back orphaned attachment upload:', cleanupError);
+        }
+      }
       console.error('Send message failed:', err);
       res.status(500).json({ error: 'Could not send message.' });
     }
